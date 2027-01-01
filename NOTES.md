@@ -1,5 +1,14 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — Processes responsive + sort arrows
+
+- Split Processes into `processes`, `procs_table_panel`, `procs_rows`, `procs_detail_panel`.
+- Wide (`>= 1100`): table Fill + detail 280 side by side, table own scroll. Compact (`< 1100`): outer `v.scroll("procs_scroll")`, table panel full width (toolbar + fixed-height inner scroll `vh - 450`, min 240), detail panel full width below; compact drops user/state/thr columns and shortens toolbar chips to All/Mine/Running and Tree.
+- Detail uses stat cards (2×2), command box truncated (70 chars wide / 140 compact), buttons side-by-side in compact.
+- `sort_label(base, col, s)` appends `↓` / `↑` for the active sort column; applied to pid, name, user, s, cpu%, mem, thr and command headers. Header cells use `head_cell_s` with Sizing (command fills).
+- Also restored `draw` function lost during refactor (re-inserted from HEAD).
+- Checks: `blood check`, `blood test` (26 passed), `blood lint` 0 warnings, `blood build`; compact Processes screenshot verified. Release tarball rebuilt and re-uploaded over v0.1.0; reinstalled with `./install.sh --latest`.
+
 ## 2027-01-01 — Processes default selection fix
 
 - Detail panel used `snap.procs[0]` (pid 1, systemd) when `sel_pid` did not match, while the table highlighted nothing.

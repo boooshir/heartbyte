@@ -979,39 +979,36 @@ fn cell(mut v: ui.View<Msg>, key: str, text: str, w: f32, right: bool, color: ui
     cell_s(mut v, key, text, ui.Sizing.Fixed(w), right, color, size)
 }
 
-fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, color: ui.Color, move msg: Msg) {
+fn head_cell_s(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, right: bool, color: ui.Color, move msg: Msg) {
     let al = if right { ui.TextAlign.Right } else { ui.TextAlign.Left }
     let st = v.style(ui.Style {
         color: Option.Some(color),
         font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0), tabular_digits: true },
         text_align: Option.Some(al)
     })
-    v.col(key, ui.Box { w: .Fixed(w), gap: 0.0 }) { mut v =>
-        v.text_box("lbl", label, ui.Sizing.Fixed(w), ui.Sizing.Fixed(18.0), st)
+    v.col(key, ui.Box { w, gap: 0.0 }) { mut v =>
+        v.text_box("lbl", label, w, ui.Sizing.Fixed(18.0), st)
         v.on_click(move msg)
     }
 }
 
-fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
-    let snap = s.snap
-    let display = display_procs(s)
-    // Effective selection: keep s.sel_pid if visible, else fall back to the first row.
-    let sel_ix_opt: Option<u64> = match find_display_index(display, s.sel_pid) {
-        Option.Some(ix) => Option.Some(ix),
-        Option.None => if display.len() > 0 { Option.Some(0u64) } else { Option.None }
+fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, color: ui.Color, move msg: Msg) {
+    head_cell_s(mut v, key, label, ui.Sizing.Fixed(w), right, color, move msg)
+}
+
+fn sort_label(base: str, col: u64, s: State) -> str {
+    if s.sort_col == col {
+        if s.sort_desc { "${base} ↓" } else { "${base} ↑" }
+    } else {
+        base.clone()
     }
-    let effective_pid: i64 = match sel_ix_opt {
-        Option.Some(ix) => display[ix].pid,
-        Option.None => 0
-    }
-    let pvw = v.width()
-    let narrow = pvw < 1100.0
-    let detail_w = if narrow { 240.0 } else { 280.0 }
-    let fixed_w = if narrow { 52.0 + 190.0 + 60.0 + 64.0 + 4.0 * 8.0 } else { 52.0 + 190.0 + 64.0 + 20.0 + 60.0 + 64.0 + 32.0 + 7.0 * 8.0 }
-    let cmd_px = if pvw - 24.0 - 32.0 - detail_w - 12.0 - 40.0 - fixed_w > 60.0 { pvw - 24.0 - 32.0 - detail_w - 12.0 - 40.0 - fixed_w } else { 60.0 }
-    let cmd_chars = (cmd_px / 7.2).to_u64()
-    v.col("procs_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.row("toolbar", ui.Box { h: .Fixed(44.0), gap: 10.0 }) { mut v =>
+}
+
+fn procs_table_panel(s: State, display: Vec<heartbyte.collect.Proc>, effective_pid: i64, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool, cmd_chars: u64, table_h: f32) {
+    let ps = panel_style(mut v, t)
+    let h: ui.Sizing = if narrow { .Hug } else { .Fill }
+    v.col("table_wrap", ui.Box { w: .Fill, h, gap: 0.0, style: ps }) { mut v =>
+        v.row("toolbar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: ui.Align.Center }) { mut v =>
             let fst = v.style(ui.Style {
                 bg: Option.Some(t.panel),
                 border: Option.Some(t.control_border),
@@ -1022,145 +1019,211 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 pad: ui.Insets.xy(10.0, 6.0)
             })
             v.field("filter", "/ filter by name, user, pid, command", s.query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: fst, font: Option.Some(ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) }) }) { move ft => Msg.Query { text: ft } }
-            let chip_names: Vec<str> = ["All", "My processes", "Running"]
+            let chip_names: Vec<str> = if narrow { ["All", "Mine", "Running"] } else { ["All", "My processes", "Running"] }
             let ci = 0u64
             for _ in 0..3 {
                 let active = s.scope == ci
                 let cst = if active {
-                    v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+                    v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(if narrow { 9.0 } else { 12.0 }, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                 } else {
-                    v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+                    v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(if narrow { 9.0 } else { 12.0 }, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                 }
                 v.button_styled("chip_${ci}", chip_names[ci].clone(), cst, Msg.Scope { ix: ci })
                 ci += 1
             }
+            let tree_lbl = if narrow { "Tree" } else { "Tree view" }
             let tst = if s.tree {
-                v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+                v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(if narrow { 9.0 } else { 12.0 }, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
             } else {
-                v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+                v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(if narrow { 9.0 } else { 12.0 }, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
             }
-            v.button_styled("tree_btn", "Tree view", tst, Msg.ToggleTree)
-            txt(mut v, "shown", "${display.len()} shown", t.muted, 12.0)
+            v.button_styled("tree_btn", tree_lbl, tst, Msg.ToggleTree)
+            let shown_st = v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0), tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) })
+            v.text_box("shown", "${display.len()} shown", ui.Sizing.Fixed(78.0), ui.Sizing.Fixed(20.0), shown_st)
         }
-        v.row("procs_body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-            let ps = panel_style(mut v, t)
-            v.col("table_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: ps }) { mut v =>
-                v.scroll("table_scroll", ui.Box { h: .Fill }) { mut v =>
-                    v.col("table", ui.Box { gap: 2.0 }) { mut v =>
-                        v.row("thead", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 6.0), align: ui.Align.Center }) { mut v =>
-                            head_cell(mut v, "h_pid", "pid", 52.0, true, t.muted, Msg.Sort { col: 0 })
-                            head_cell(mut v, "h_name", "name", 190.0, false, t.muted, Msg.Sort { col: 1 })
-                            if !narrow {
-                                head_cell(mut v, "h_user", "user", 64.0, false, t.muted, Msg.Sort { col: 2 })
-                                head_cell(mut v, "h_state", "s", 20.0, false, t.muted, Msg.Sort { col: 3 })
-                            }
-                            let cpu_lbl = if s.sort_col == 4 && s.sort_desc { "cpu% ↓" } else if s.sort_col == 4 { "cpu% ↑" } else { "cpu%" }
-                            head_cell(mut v, "h_cpu", cpu_lbl, 60.0, true, t.muted, Msg.Sort { col: 4 })
-                            head_cell(mut v, "h_mem", "mem", 64.0, true, t.muted, Msg.Sort { col: 5 })
-                            if !narrow {
-                                head_cell(mut v, "h_thr", "thr", 32.0, true, t.muted, Msg.Sort { col: 6 })
-                            }
-                            let cmd_hdr_st = v.style(ui.Style { bg: Option.Some(t.track), color: Option.Some(t.muted), radius: 6.0, pad: ui.Insets.xy(8.0, 3.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) } })
-                            v.button_styled("h_cmd", "command", cmd_hdr_st, Msg.Sort { col: 7 })
-                        }
-                        let i = 0u64
-                        for _ in 0..display.len() {
-                            let p = display[i].clone()
-                            let sel = effective_pid == p.pid
-                            let row_st = if sel {
-                                v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
-                            } else {
-                                v.style(ui.Style { radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
-                            }
-                            let indent = if s.tree {
-                                let d = heartbyte.model.depth_of(p, snap.procs)
-                                let dots = ""
-                                let k = 0u64
-                                for _ in 0..d {
-                                    dots.push("  ")
-                                    k += 1
-                                }
-                                if d > 0 {
-                                    dots.push("└ ")
-                                }
-                                let _ = k
-                                dots
-                            } else {
-                                ""
-                            }
-                            let cpu_bg = ui.Color.over_srgb(t.panel, t.cpu, (p.cpu_pct / 100.0 * 0.28).to_f32())
-                            let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0), tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
-                            v.row("prow${i}", ui.Box { h: .Fixed(28.0), gap: 8.0, style: row_st, align: ui.Align.Center }) { mut v =>
-                                v.on_click(move Msg.SelectPid { pid: p.pid })
-                                cell(mut v, "ppid", "${p.pid}", 52.0, true, t.muted, 12.0)
-                                cell(mut v, "pname", "${indent}${heartbyte.model.truncate(p.name.clone(), 22)}", 190.0, false, t.text, 12.0)
-                                if !narrow {
-                                    cell(mut v, "puser", heartbyte.model.truncate(p.user.clone(), 9), 64.0, false, t.text, 12.0)
-                                    cell(mut v, "pstate", p.state.clone(), 20.0, false, t.text, 12.0)
-                                }
-                                v.text_box("pcpu", heartbyte.model.pct_str(p.cpu_pct), ui.Sizing.Fixed(60.0), ui.Sizing.Fixed(20.0), cpu_st)
-                                cell(mut v, "pmem", heartbyte.model.fmt_bytes(p.rss), 64.0, true, t.text, 12.0)
-                                if !narrow {
-                                    cell(mut v, "pthr", "${p.threads}", 32.0, true, t.text, 12.0)
-                                }
-                                cell(mut v, "pcmd", heartbyte.model.truncate(p.cmd.clone(), cmd_chars), cmd_px, false, t.muted, 12.0)
-                            }
-                            i += 1
-                        }
-                        if display.len() == 0 {
-                            txt(mut v, "empty", "No process matches. Clear the filter to see all.", t.muted, 13.0)
-                        }
+        if narrow {
+            v.scroll("table_scroll", ui.Box { h: .Fixed(table_h) }) { mut v =>
+                procs_rows(s, display, effective_pid, mut v, t, true, cmd_chars)
+            }
+        } else {
+            v.scroll("table_scroll", ui.Box { h: .Fill }) { mut v =>
+                procs_rows(s, display, effective_pid, mut v, t, false, cmd_chars)
+            }
+        }
+    }
+}
+
+fn procs_rows(s: State, display: Vec<heartbyte.collect.Proc>, effective_pid: i64, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool, cmd_chars: u64) {
+    let gap = 8.0
+    let name_w = if narrow { 180.0 } else { 190.0 }
+    v.col("table", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("thead", ui.Box { gap, pad: ui.Insets.xy(8.0, 6.0), align: ui.Align.Center }) { mut v =>
+            head_cell(mut v, "h_pid", sort_label("pid", 0, s), 60.0, true, t.muted, Msg.Sort { col: 0 })
+            head_cell(mut v, "h_name", sort_label("name", 1, s), name_w, false, t.muted, Msg.Sort { col: 1 })
+            if !narrow {
+                head_cell(mut v, "h_user", sort_label("user", 2, s), 64.0, false, t.muted, Msg.Sort { col: 2 })
+                head_cell(mut v, "h_state", sort_label("s", 3, s), 28.0, false, t.muted, Msg.Sort { col: 3 })
+            }
+            head_cell(mut v, "h_cpu", sort_label("cpu%", 4, s), 60.0, true, t.muted, Msg.Sort { col: 4 })
+            head_cell(mut v, "h_mem", sort_label("mem", 5, s), 64.0, true, t.muted, Msg.Sort { col: 5 })
+            if !narrow {
+                head_cell(mut v, "h_thr", sort_label("thr", 6, s), 44.0, true, t.muted, Msg.Sort { col: 6 })
+            }
+            head_cell_s(mut v, "h_cmd", sort_label("command", 7, s), ui.Sizing.Fill, false, t.muted, Msg.Sort { col: 7 })
+        }
+        let i = 0u64
+        for _ in 0..display.len() {
+            let p = display[i].clone()
+            let sel = effective_pid == p.pid
+            let row_st = if sel {
+                v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
+            } else {
+                v.style(ui.Style { radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
+            }
+            let indent = if s.tree {
+                let d = heartbyte.model.depth_of(p, s.snap.procs)
+                let dots = ""
+                let k = 0u64
+                for _ in 0..d {
+                    dots.push("  ")
+                    k += 1
+                }
+                if d > 0 {
+                    dots.push("└ ")
+                }
+                let _ = k
+                dots
+            } else {
+                ""
+            }
+            let cpu_bg = ui.Color.over_srgb(t.panel, t.cpu, (p.cpu_pct / 100.0 * 0.28).to_f32())
+            let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0), tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
+            v.row("prow${i}", ui.Box { h: .Fixed(28.0), gap, style: row_st, align: ui.Align.Center }) { mut v =>
+                v.on_click(move Msg.SelectPid { pid: p.pid })
+                cell(mut v, "ppid", "${p.pid}", 60.0, true, t.muted, 12.0)
+                cell(mut v, "pname", "${indent}${heartbyte.model.truncate(p.name.clone(), if narrow { 20 } else { 22 })}", name_w, false, t.text, 12.0)
+                if !narrow {
+                    cell(mut v, "puser", heartbyte.model.truncate(p.user.clone(), 9), 64.0, false, t.text, 12.0)
+                    cell(mut v, "pstate", p.state.clone(), 28.0, false, t.text, 12.0)
+                }
+                v.text_box("pcpu", heartbyte.model.pct_str(p.cpu_pct), ui.Sizing.Fixed(60.0), ui.Sizing.Fixed(20.0), cpu_st)
+                cell(mut v, "pmem", heartbyte.model.fmt_bytes(p.rss), 64.0, true, t.text, 12.0)
+                if !narrow {
+                    cell(mut v, "pthr", "${p.threads}", 44.0, true, t.text, 12.0)
+                }
+                cell_s(mut v, "pcmd", heartbyte.model.truncate(p.cmd.clone(), cmd_chars), ui.Sizing.Fill, false, t.muted, 12.0)
+            }
+            i += 1
+        }
+        if display.len() == 0 {
+            txt(mut v, "empty", "No process matches. Clear the filter to see all.", t.muted, 13.0)
+        }
+    }
+}
+
+fn procs_detail_panel(s: State, display: Vec<heartbyte.collect.Proc>, sel_ix_opt: Option<u64>, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool) {
+    if sel_ix_opt is Option.Some(ix) {
+        let p = display[ix].clone()
+        let ps2 = panel_style(mut v, t)
+        let w: ui.Sizing = if narrow { .Fill } else { .Fixed(280.0) }
+        let h: ui.Sizing = if narrow { .Hug } else { .Fill }
+        v.col("proc_detail", ui.Box { w, h, gap: 10.0, style: ps2 }) { mut v =>
+            txt(mut v, "pd_name", heartbyte.model.truncate(p.name.clone(), 28), t.text, 16.0)
+            txt(mut v, "pd_ids", "pid ${p.pid} · ppid ${p.ppid}", t.muted, 12.0)
+            let cmd_box = v.style(ui.Style { bg: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.all(8.0) })
+            v.col("pd_cmd_box", ui.Box { w: .Fill, h: .Hug, style: cmd_box }) { mut v =>
+                txt(mut v, "pd_cmd", heartbyte.model.truncate(p.cmd.clone(), if narrow { 140 } else { 70 }), t.text, 12.0)
+            }
+            let card_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0, pad: ui.Insets.all(10.0) })
+            v.row("pd_stats1", ui.Box { gap: 10.0 }) { mut v =>
+                v.col("pd_s1", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                    txt(mut v, "l1", "cpu", t.muted, 11.0)
+                    txt(mut v, "v1", heartbyte.model.pct_str(p.cpu_pct), t.text, 18.0)
+                }
+                v.col("pd_s2", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                    txt(mut v, "l2", "resident memory", t.muted, 11.0)
+                    txt(mut v, "v2", heartbyte.model.fmt_bytes_long(p.rss), t.text, 18.0)
+                }
+            }
+            v.row("pd_stats2", ui.Box { gap: 10.0 }) { mut v =>
+                v.col("pd_s3", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                    txt(mut v, "l3", "state", t.muted, 11.0)
+                    txt(mut v, "v3", state_word(p.state.clone()), t.text, 18.0)
+                }
+                v.col("pd_s4", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                    txt(mut v, "l4", "threads", t.muted, 11.0)
+                    txt(mut v, "v4", "${p.threads}", t.text, 18.0)
+                }
+            }
+            if narrow {
+                v.spacer("pd_sp", ui.Sizing.Fill, ui.Sizing.Fixed(4.0))
+            } else {
+                v.spacer("pd_sp", ui.Sizing.Fill, ui.Sizing.Fill)
+            }
+            if s.error_msg.len() > 0 {
+                txt(mut v, "pd_error", s.error_msg.clone(), t.danger, 12.0)
+            }
+            if s.confirm_pid == p.pid {
+                let cbg = ui.Color.over_srgb(t.panel, t.danger, 0.12)
+                let cst = v.style(ui.Style { bg: Option.Some(cbg), radius: 8.0, pad: ui.Insets.all(10.0) })
+                v.col("pd_confirm_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: cst }) { mut v =>
+                    txt(mut v, "pd_confirm", "Confirm signal ${s.confirm_sig} to pid ${p.pid}?", t.text, 12.0)
+                    v.row("pd_conf_row", ui.Box { gap: 8.0 }) { mut v =>
+                        let pconf_st = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                        v.button_styled("pd_confirm_btn", "Confirm", pconf_st, Msg.ConfirmSignal)
+                        let pcanc_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                        v.button_styled("pd_cancel_btn", "Cancel", pcanc_st, Msg.Cancel)
                     }
                 }
             }
-            if sel_ix_opt is Option.Some(ix) {
-                let p = display[ix].clone()
-                let ps2 = panel_style(mut v, t)
-                v.col("proc_detail", ui.Box { w: .Fixed(detail_w), h: .Fill, gap: 10.0, style: ps2 }) { mut v =>
-                    txt(mut v, "pd_name", p.name.clone(), t.text, 16.0)
-                    txt(mut v, "pd_ids", "pid ${p.pid} · ppid ${p.ppid}", t.muted, 12.0)
-                    let cmd_st = v.style(ui.Style { bg: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.all(8.0) })
-                    let _u2 = cmd_st
-                    txt(mut v, "pd_cmd", p.cmd.clone(), t.text, 12.0)
-                    v.row("pd_stats1", ui.Box { gap: 24.0 }) { mut v =>
-                        v.col("pd_s1", ui.Box { gap: 2.0 }) { mut v =>
-                            txt(mut v, "l1", "cpu", t.muted, 11.0)
-                            txt(mut v, "v1", heartbyte.model.pct_str(p.cpu_pct), t.text, 18.0)
-                        }
-                        v.col("pd_s2", ui.Box { gap: 2.0 }) { mut v =>
-                            txt(mut v, "l2", "resident memory", t.muted, 11.0)
-                            txt(mut v, "v2", heartbyte.model.fmt_bytes_long(p.rss), t.text, 18.0)
-                        }
-                    }
-                    v.row("pd_stats2", ui.Box { gap: 24.0 }) { mut v =>
-                        v.col("pd_s3", ui.Box { gap: 2.0 }) { mut v =>
-                            txt(mut v, "l3", "state", t.muted, 11.0)
-                            txt(mut v, "v3", state_word(p.state.clone()), t.text, 18.0)
-                        }
-                        v.col("pd_s4", ui.Box { gap: 2.0 }) { mut v =>
-                            txt(mut v, "l4", "threads", t.muted, 11.0)
-                            txt(mut v, "v4", "${p.threads}", t.text, 18.0)
-                        }
-                    }
-                    v.spacer("pd_sp", ui.Sizing.Fill, ui.Sizing.Fill)
-                    if s.error_msg.len() > 0 {
-                        txt(mut v, "pd_error", s.error_msg.clone(), t.danger, 12.0)
-                    }
-                    if s.confirm_pid == p.pid {
-                        txt(mut v, "pd_confirm", "Confirm signal ${s.confirm_sig} to pid ${p.pid}?", t.danger, 12.0)
-                        v.row("pd_conf_row", ui.Box { gap: 8.0 }) { mut v =>
-                            let pconf_st = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
-                            v.button_styled("pd_confirm_btn", "Confirm", pconf_st, Msg.ConfirmSignal)
-                            let pcanc_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
-                            v.button_styled("pd_cancel_btn", "Cancel", pcanc_st, Msg.Cancel)
-                        }
-                    }
-                    let term_st = v.style(ui.Style { border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+            let term_st = v.style(ui.Style { border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+            let kill_st = v.style(ui.Style { border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
+            if narrow {
+                v.row("pd_btns", ui.Box { gap: 8.0 }) { mut v =>
                     v.button_styled("pd_term", "Terminate (SIGTERM)", term_st, Msg.AskSignal { pid: p.pid, sig: 15 })
-                    let kill_st = v.style(ui.Style { border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
                     v.button_styled("pd_kill", "Kill (SIGKILL)", kill_st, Msg.AskSignal { pid: p.pid, sig: 9 })
                 }
+            } else {
+                v.button_styled("pd_term", "Terminate (SIGTERM)", term_st, Msg.AskSignal { pid: p.pid, sig: 15 })
+                v.button_styled("pd_kill", "Kill (SIGKILL)", kill_st, Msg.AskSignal { pid: p.pid, sig: 9 })
             }
+        }
+    }
+}
+
+fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let display = display_procs(s)
+    // Effective selection: keep s.sel_pid if visible, else fall back to the first row.
+    let sel_ix_opt: Option<u64> = match find_display_index(display, s.sel_pid) {
+        Option.Some(ix) => Option.Some(ix),
+        Option.None => if display.len() > 0 { Option.Some(0u64) } else { Option.None }
+    }
+    let effective_pid: i64 = match sel_ix_opt {
+        Option.Some(ix) => display[ix].pid,
+        Option.None => 0
+    }
+    let vw = v.width()
+    let narrow = vw < 1100.0
+    let detail_w = if narrow { 0.0 } else { 280.0 }
+    let name_w = if narrow { 180.0 } else { 190.0 }
+    let fixed = 60.0 + name_w + 60.0 + 64.0 + if narrow { 0.0 } else { 64.0 + 28.0 + 44.0 }
+    let gaps = if narrow { 4.0 * 8.0 } else { 7.0 * 8.0 }
+    let avail = vw - 24.0 - 32.0 - 16.0 - detail_w - (if narrow { 0.0 } else { 12.0 }) - fixed - gaps
+    let cmd_px = if avail > 60.0 { avail } else { 60.0 }
+    let cmd_chars = (cmd_px / 8.6).to_u64()
+    let vh = v.height()
+    let table_h = if vh > 560.0 { vh - 450.0 } else { 240.0 }
+    if narrow {
+        v.scroll("procs_scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("procs_stack", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                procs_table_panel(s, display, effective_pid, mut v, t, true, cmd_chars, table_h)
+                procs_detail_panel(s, display, sel_ix_opt, mut v, t, true)
+            }
+        }
+    } else {
+        v.row("procs_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            procs_table_panel(s, display, effective_pid, mut v, t, false, cmd_chars, table_h)
+            procs_detail_panel(s, display, sel_ix_opt, mut v, t, false)
         }
     }
 }
@@ -1192,6 +1255,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         footer(s, mut v, t)
     }
 }
+
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
