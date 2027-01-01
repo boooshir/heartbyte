@@ -1,0 +1,275 @@
+namespace heartbyte.theme
+
+pub struct Theme {
+    name: str
+    appearance: str
+    bg: ui.Color
+    panel: ui.Color
+    line: ui.Color
+    control_border: ui.Color
+    track: ui.Color
+    row_selected: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    cpu: ui.Color
+    cpu_hot: ui.Color
+    gpu: ui.Color
+    memory: ui.Color
+    disk: ui.Color
+    temperature: ui.Color
+    danger: ui.Color
+}
+
+fn hex_val(c: u32) -> u64 {
+    if c >= 48 && c <= 57 {
+        c.to_u64() - 48
+    } else if c >= 97 && c <= 102 {
+        c.to_u64() - 87
+    } else if c >= 65 && c <= 70 {
+        c.to_u64() - 55
+    } else {
+        255
+    }
+}
+
+pub fn parse_color(s: str) -> Option<ui.Color> {
+    let nibbles: Vec<u64> = []
+    let bad = false
+    let first = true
+    for c: u32 in s.chars() {
+        if first && c == 35 {
+            // leading '#'
+        } else {
+            let v = hex_val(c)
+            if v == 255 {
+                bad = true
+            } else {
+                nibbles.push(v)
+            }
+        }
+        first = false
+    }
+    if bad {
+        return Option.None
+    }
+    if nibbles.len() != 6 && nibbles.len() != 8 {
+        return Option.None
+    }
+    let r8 = nibbles[0] * 16 + nibbles[1]
+    let g8 = nibbles[2] * 16 + nibbles[3]
+    let b8 = nibbles[4] * 16 + nibbles[5]
+    let a: f32 = if nibbles.len() == 8 {
+        (nibbles[6] * 16 + nibbles[7]).to_f32() / 255.0
+    } else {
+        1.0
+    }
+    Option.Some(ui.Color.srgb(r8.to_u8(), g8.to_u8(), b8.to_u8(), a))
+}
+
+fn blend(c: ui.Color, under: ui.Color) -> ui.Color {
+    if c.a >= 0.999 {
+        c
+    } else {
+        ui.Color.over_srgb(under, c, c.a)
+    }
+}
+
+priv fn null_value() -> std.json.Value {
+    std.json.Value.Null
+}
+
+fn style_get(style: std.json.Value, key: str) -> Option<ui.Color> {
+    let v: std.json.Value = try { style.get(key)? } catch { std.NotFound { .. } => null_value() }
+    match v {
+        std.json.Value.Str { value } => parse_color(value),
+        _ => Option.None
+    }
+}
+
+fn col_or(style: std.json.Value, key: str, fb: ui.Color, under: ui.Color) -> ui.Color {
+    match style_get(style, key) {
+        Option.Some(c) => blend(c, under),
+        Option.None => fb
+    }
+}
+
+fn str_field(v: std.json.Value, key: str) -> str {
+    let got: std.json.Value = try { v.get(key)? } catch { std.NotFound { .. } => null_value() }
+    match got {
+        std.json.Value.Str { value } => value,
+        _ => ""
+    }
+}
+
+pub fn theme_from(style: std.json.Value, move name: str, move appearance: str, fb: Theme) -> Theme {
+    let bg = col_or(style, "background", fb.bg, fb.bg)
+    let panel = col_or(style, "panel.background", col_or(style, "surface.background", bg, bg), bg)
+    let line = col_or(style, "border.variant", col_or(style, "border", fb.line, panel), panel)
+    let control_border = col_or(style, "border", fb.control_border, panel)
+    let track = col_or(style, "element.background", line, panel)
+    let row_selected = col_or(style, "element.selected", track, panel)
+    let text = col_or(style, "text", fb.text, panel)
+    let muted = col_or(style, "text.muted", text, panel)
+    let accent = col_or(style, "text.accent", fb.cpu, panel)
+    let cpu = col_or(style, "terminal.ansi.blue", accent, panel)
+    let cpu_hot = col_or(style, "terminal.ansi.bright_blue", cpu, panel)
+    let gpu = col_or(style, "terminal.ansi.magenta", col_or(style, "text.accent", fb.gpu, panel), panel)
+    let memory = col_or(style, "terminal.ansi.yellow", col_or(style, "warning", fb.memory, panel), panel)
+    let disk = col_or(style, "terminal.ansi.cyan", col_or(style, "success", fb.disk, panel), panel)
+    let temperature = col_or(style, "warning", memory, panel)
+    let danger = col_or(style, "error", col_or(style, "terminal.ansi.red", fb.danger, panel), panel)
+    Theme {
+        name, appearance, bg, panel, line, control_border, track, row_selected,
+        text, muted, cpu, cpu_hot, gpu, memory, disk, temperature, danger
+    }
+}
+
+pub fn load_family(text: str, fb: Theme) -> Vec<Theme> {
+    let root: std.json.Value = try { std.json.decode<std.json.Value>(text)? } catch {
+        std.json.Bad { .. } => return []
+    }
+    let themes_v: std.json.Value = try { root.get("themes")? } catch { std.NotFound { .. } => return [] }
+    match themes_v {
+        std.json.Value.List { items } => {
+            let out: Vec<Theme> = []
+            let i = 0u64
+            for _ in 0..items.len() {
+                let t = items.get(i).clone()
+                let style: std.json.Value = try { t.get("style")? } catch { std.NotFound { .. } => null_value() }
+                out.push(theme_from(style, move str_field(t, "name"), move str_field(t, "appearance"), fb))
+                i += 1
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub fn load_user_dir(dir: str, fb: Theme) -> (Vec<Theme>, Vec<str>) needs { std.sys.Host } {
+    let themes: Vec<Theme> = []
+    let errors: Vec<str> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return (themes, errors)
+    }
+    for e in entries {
+        if e.name.ends_with(".json") {
+            let path = std.path.join(dir, e.name)
+            let text = try { std.sys.Fs.read_text(path)? } catch {
+                std.sys.IoError { .. } => {
+                    errors.push("theme load failed: ${path}")
+                    continue
+                }
+                std.Malformed { .. } => {
+                    errors.push("theme load failed: ${path}")
+                    continue
+                }
+            }
+            let got = load_family(text, fb)
+            if got.len() == 0 {
+                errors.push("theme parse failed: ${path}")
+            } else {
+                for t in move got {
+                    themes.push(move t)
+                }
+            }
+        }
+    }
+    (themes, errors)
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> ui.Color {
+    ui.Color.srgb(r, g, b, 1.0)
+}
+
+pub fn heartbyte_dark() -> Theme {
+    Theme {
+        name: "Heartbyte Dark",
+        appearance: "dark",
+        bg: rgb(11, 14, 17),
+        panel: rgb(18, 22, 26),
+        line: rgb(35, 42, 48),
+        control_border: rgb(52, 60, 68),
+        track: rgb(35, 42, 48),
+        row_selected: rgb(28, 52, 72),
+        text: rgb(214, 221, 227),
+        muted: rgb(138, 148, 157),
+        cpu: rgb(94, 162, 232),
+        cpu_hot: rgb(140, 195, 255),
+        gpu: rgb(180, 140, 232),
+        memory: rgb(232, 180, 74),
+        disk: rgb(62, 201, 167),
+        temperature: rgb(232, 138, 90),
+        danger: rgb(229, 83, 75)
+    }
+}
+
+pub fn heartbyte_light() -> Theme {
+    Theme {
+        name: "Heartbyte Light",
+        appearance: "light",
+        bg: rgb(244, 246, 247),
+        panel: rgb(255, 255, 255),
+        line: rgb(214, 220, 224),
+        control_border: rgb(176, 186, 194),
+        track: rgb(228, 232, 235),
+        row_selected: rgb(208, 228, 245),
+        text: rgb(26, 32, 39),
+        muted: rgb(107, 118, 130),
+        cpu: rgb(31, 111, 235),
+        cpu_hot: rgb(9, 105, 218),
+        gpu: rgb(124, 77, 255),
+        memory: rgb(154, 107, 18),
+        disk: rgb(13, 122, 95),
+        temperature: rgb(194, 77, 30),
+        danger: rgb(201, 42, 42)
+    }
+}
+
+pub fn builtin_json() -> str {
+    let lines: Vec<str> = []
+    lines.push("{\"name\":\"Heartbyte\",\"author\":\"heartbyte\",\"themes\":[")
+    lines.push("{\"name\":\"Heartbyte Dark\",\"appearance\":\"dark\",\"style\":{\"background\":\"#0b0e11\",\"panel.background\":\"#12161a\",\"border.variant\":\"#232a30\",\"border\":\"#343c44\",\"element.background\":\"#232a30\",\"element.selected\":\"#1c3448\",\"text\":\"#d6dde3\",\"text.muted\":\"#8a949d\",\"terminal.ansi.blue\":\"#5ea2e8\",\"terminal.ansi.bright_blue\":\"#8cc3ff\",\"terminal.ansi.magenta\":\"#b48ce8\",\"terminal.ansi.yellow\":\"#e8b44a\",\"terminal.ansi.cyan\":\"#3ec9a7\",\"warning\":\"#e88a5a\",\"error\":\"#e5534b\"}},")
+    lines.push("{\"name\":\"Heartbyte Light\",\"appearance\":\"light\",\"style\":{\"background\":\"#f4f6f7\",\"panel.background\":\"#ffffff\",\"border.variant\":\"#d6dce0\",\"border\":\"#b0bac2\",\"element.background\":\"#e4e8eb\",\"element.selected\":\"#d0e4f5\",\"text\":\"#1a2027\",\"text.muted\":\"#6b7682\",\"terminal.ansi.blue\":\"#1f6feb\",\"terminal.ansi.bright_blue\":\"#0969da\",\"terminal.ansi.magenta\":\"#7c4dff\",\"terminal.ansi.yellow\":\"#9a6b12\",\"terminal.ansi.cyan\":\"#0d7a5f\",\"warning\":\"#c24d1e\",\"error\":\"#c92a2a\"}},")
+    lines.push("{\"name\":\"Gruvbox Dark\",\"appearance\":\"dark\",\"style\":{\"background\":\"#282828\",\"panel.background\":\"#32302f\",\"border.variant\":\"#3c3836\",\"border\":\"#504945\",\"element.background\":\"#3c3836\",\"element.selected\":\"#458588\",\"text\":\"#ebdbb2\",\"text.muted\":\"#a89984\",\"terminal.ansi.blue\":\"#83a598\",\"terminal.ansi.bright_blue\":\"#83a598\",\"terminal.ansi.magenta\":\"#d3869b\",\"terminal.ansi.yellow\":\"#fabd2f\",\"terminal.ansi.cyan\":\"#8ec07c\",\"warning\":\"#fe8019\",\"error\":\"#fb4934\"}}")
+    lines.push("]}")
+    let out = ""
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn builtins() -> Vec<Theme> {
+    load_family(builtin_json(), heartbyte_dark())
+}
+
+test "parse_color accepts 6 and 8 digit hex" {
+    assert parse_color("#ff8000").is_some()
+    assert parse_color("#ff800080").is_some()
+    assert parse_color("#gggggg").is_none()
+    assert parse_color("red").is_none()
+    assert parse_color("#fff").is_none()
+    match parse_color("#ff8000") {
+        Option.Some(c) => assert c.r > 0.99,
+        Option.None => assert false
+    }
+}
+
+test "builtins load three themes" {
+    let ts = builtins()
+    assert ts.len() == 3
+    assert ts[0].name == "Heartbyte Dark"
+    assert ts[2].name == "Gruvbox Dark"
+}
+
+test "missing keys fall back" {
+    let ts = load_family("{\"name\":\"x\",\"themes\":[{\"name\":\"T\",\"appearance\":\"dark\",\"style\":{\"background\":\"#112233\"}}]}", heartbyte_dark())
+    assert ts.len() == 1
+    assert ts[0].bg.r > 0.003 && ts[0].bg.r < 0.01
+    assert ts[0].text.r == heartbyte_dark().text.r
+}
+
+test "bad json yields no themes" {
+    assert load_family("not json", heartbyte_dark()).len() == 0
+}
