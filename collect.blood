@@ -1523,121 +1523,30 @@ fn first_cmd_token(cmd: str) -> str {
     ""
 }
 
-fn hist(vals: Vec<f64>) -> Vec<f64> {
-    let h = heartbyte.model.History.new(60)
-    for v in vals {
-        h.push(v)
-    }
-    h.values()
-}
-
-fn core(id: u64, pct: f64, temp: f64) -> Core {
-    Core { id, core_id: id / 2, pct, temp_c: Option.Some(temp) }
-}
-
-fn proc(pid: i64, ppid: i64, name: str, user: str, state: str, cpu_pct: f64, rss: u64, threads: u64, cmd: str) -> Proc {
-    Proc { pid, ppid, start_time: 1000, name: name.clone(), user: user.clone(), state: state.clone(), cpu_pct, rss, threads, cmd: cmd.clone() }
-}
-
-pub fn fake_snapshot() -> Snapshot {
-    let gib: u64 = 1073741824
-    let cores: Vec<Core> = []
-    cores.push(core(0, 62.0, 58.0))
-    cores.push(core(1, 18.0, 49.0))
-    cores.push(core(2, 44.0, 55.0))
-    cores.push(core(3, 9.0, 46.0))
-    cores.push(core(4, 71.0, 57.0))
-    cores.push(core(5, 23.0, 50.0))
-    cores.push(core(6, 35.0, 52.0))
-    cores.push(core(7, 12.0, 47.0))
-    cores.push(core(8, 55.0, 58.0))
-    cores.push(core(9, 8.0, 49.0))
-    cores.push(core(10, 29.0, 55.0))
-    cores.push(core(11, 14.0, 46.0))
-    cores.push(core(12, 40.0, 57.0))
-    cores.push(core(13, 6.0, 50.0))
-    cores.push(core(14, 22.0, 52.0))
-    cores.push(core(15, 17.0, 47.0))
-
-    let procs: Vec<Proc> = []
-    procs.push(proc(9120, 100, "blender", "dev", "R", 9.8, 1800 * 1048576, 34, "/usr/bin/blender scene.blend"))
-    procs.push(proc(5312, 5140, "node (tsserver)", "dev", "R", 6.4, 1100 * 1048576, 11, "node tsserver.js --useInferredProjectPerProjectRoot"))
-    procs.push(proc(3021, 100, "firefox", "dev", "S", 4.1, 1400 * 1048576, 112, "/usr/lib/firefox/firefox"))
-    procs.push(proc(5140, 100, "code", "dev", "S", 2.7, 720 * 1048576, 41, "/usr/share/code/code --unity-launch"))
-    procs.push(proc(2210, 100, "gnome-shell", "dev", "S", 2.2, 410 * 1048576, 18, "/usr/bin/gnome-shell"))
-    procs.push(proc(3188, 3021, "Isolated Web Co", "dev", "S", 1.6, 612 * 1048576, 28, "firefox -contentproc -isForBrowser"))
-    procs.push(proc(6630, 100, "spotify", "dev", "S", 1.1, 384 * 1048576, 46, "/usr/share/spotify/spotify"))
-    procs.push(proc(4410, 100, "slack", "dev", "S", 0.9, 480 * 1048576, 32, "/usr/lib/slack/slack"))
-    procs.push(proc(2105, 100, "pipewire", "dev", "S", 0.8, 34 * 1048576, 3, "/usr/bin/pipewire"))
-    procs.push(proc(4988, 100, "btop", "dev", "R", 0.6, 18 * 1048576, 2, "btop"))
-    procs.push(proc(934, 1, "dockerd", "root", "S", 0.5, 96 * 1048576, 24, "/usr/bin/dockerd -H fd://"))
-    procs.push(proc(1102, 100, "postgres", "postgres", "S", 0.3, 142 * 1048576, 7, "postgres -D /var/lib/postgresql/data"))
-    procs.push(proc(4902, 100, "ghostty", "dev", "S", 0.3, 140 * 1048576, 9, "/usr/bin/ghostty"))
-    procs.push(proc(612, 1, "systemd-journald", "root", "S", 0.2, 48 * 1048576, 1, "/usr/lib/systemd/systemd-journald"))
-    procs.push(proc(1, 0, "systemd", "root", "S", 0.1, 13 * 1048576, 1, "/usr/lib/systemd/systemd --system"))
-    procs.push(proc(890, 1, "NetworkManager", "root", "S", 0.1, 22 * 1048576, 4, "/usr/sbin/NetworkManager --no-daemon"))
-    procs.push(proc(7015, 100, "nautilus", "dev", "S", 0.1, 124 * 1048576, 1, "/usr/bin/nautilus --application-service"))
-    procs.push(proc(57, 2, "kworker/3:1-events", "root", "I", 0.1, 0, 1, "[kworker/3:1-events]"))
-    procs.push(proc(2001, 100, "systemd --user", "dev", "S", 0.0, 11 * 1048576, 1, "/usr/lib/systemd/systemd --user"))
-    procs.push(proc(4950, 100, "zsh", "dev", "S", 0.0, 9 * 1048576, 1, "-zsh"))
-    procs.push(proc(2, 0, "kthreadd", "root", "I", 0.0, 0, 1, "[kthreadd]"))
-
-    let apps: Vec<App> = []
-    apps.push(App { id: "firefox", name: "Firefox", exe: "/usr/lib/firefox/firefox", main_pid: 3021, pids: [3021], cpu_pct: 6.2, rss: 31 * gib / 10, uptime_s: 2 * 86400 + 6 * 3600, windows: ["MDN: Performance API", "Pull requests · GitHub"] })
-    apps.push(App { id: "code", name: "Visual Studio Code", exe: "/usr/share/code/code", main_pid: 5140, pids: [5140], cpu_pct: 9.6, rss: 22 * gib / 10, uptime_s: 5 * 3600 + 40 * 60, windows: ["main.ts — heartbyte"] })
-    apps.push(App { id: "blender", name: "Blender", exe: "/usr/bin/blender", main_pid: 9120, pids: [9120], cpu_pct: 9.8, rss: 18 * gib / 10, uptime_s: 48 * 60, windows: ["scene.blend"] })
-    apps.push(App { id: "slack", name: "Slack", exe: "/usr/lib/slack/slack", main_pid: 4410, pids: [4410], cpu_pct: 0.9, rss: 920 * 1048576, uptime_s: 3 * 86400 + 4 * 3600, windows: ["Slack"] })
-    apps.push(App { id: "spotify", name: "Spotify", exe: "/usr/share/spotify/spotify", main_pid: 6630, pids: [6630], cpu_pct: 1.1, rss: 512 * 1048576, uptime_s: 3 * 3600 + 12 * 60, windows: ["Spotify"] })
-    apps.push(App { id: "ghostty", name: "Ghostty", exe: "/usr/bin/ghostty", main_pid: 4902, pids: [4902], cpu_pct: 0.4, rss: 215 * 1048576, uptime_s: 86400 + 2 * 3600, windows: ["zsh — ~/code/heartbyte"] })
-    apps.push(App { id: "files", name: "Files", exe: "/usr/bin/nautilus", main_pid: 7015, pids: [7015], cpu_pct: 0.1, rss: 124 * 1048576, uptime_s: 22 * 60, windows: ["Home"] })
-
-    let mounts: Vec<Mount> = []
-    mounts.push(Mount { path: "/", total: 931 * gib, used_pct: 62.0, read_bps: 12 * 1048576 + 419430, write_bps: 3 * 1048576 + 104857 })
-    mounts.push(Mount { path: "/home", total: 18 * gib * 100, used_pct: 47.0, read_bps: 838860, write_bps: 7 * 1048576 })
-    mounts.push(Mount { path: "/boot", total: gib, used_pct: 28.0, read_bps: 0, write_bps: 0 })
-
-    let cpu_hist: Vec<f64> = [28.0, 30.0, 34.0, 31.0, 26.0, 25.0, 27.0, 42.0, 38.0, 30.0, 26.0, 24.0, 25.0, 27.0, 29.0, 28.0, 33.0, 48.0, 62.0, 55.0, 44.0, 36.0, 30.0, 27.0, 26.0, 28.0, 30.0, 29.0]
-    let temp_hist: Vec<f64> = [52.0, 53.0, 55.0, 57.0, 56.0, 54.0, 58.0, 60.0, 58.0, 55.0, 54.0, 55.0, 56.0, 57.0, 58.0, 62.0, 66.0, 71.0, 65.0, 60.0, 58.0, 57.0, 56.0, 56.0, 57.0, 57.0, 58.0, 58.0]
-    let gpu_hist: Vec<f64> = [38.0, 40.0, 41.0, 44.0, 47.0, 45.0, 42.0, 40.0, 39.0, 40.0, 42.0, 44.0, 43.0, 42.0, 45.0, 47.0, 46.0, 44.0, 43.0, 44.0, 45.0, 44.0, 43.0, 42.0, 41.0, 41.0, 41.0, 41.0]
-
+pub fn blank_snapshot() -> Snapshot {
     Snapshot {
-        host: "devbox",
-        boot_time: 1767225600,
-        kernel: "Linux 6.18",
-        uptime_s: 3 * 86400 + 4 * 3600 + 12 * 60,
-        load: [2.14, 1.87, 1.62],
+        host: "",
+        kernel: "",
+        boot_time: 0,
+        uptime_s: 0,
+        load: [],
         cpu: Cpu {
-            model: "Intel Core i7-11700K · 8C/16T",
-            total_pct: 29.0,
-            freq_ghz: Option.Some(4.62),
-            power_w: Option.Some(64.0),
-            package_c: Option.Some(58.0),
-            limit_c: Option.Some(100.0),
-            cores
+            model: "",
+            total_pct: 0.0,
+            freq_ghz: Option.None,
+            power_w: Option.None,
+            package_c: Option.None,
+            limit_c: Option.None,
+            cores: []
         },
-        gpu: Option.Some(Gpu {
-            name: "NVIDIA RTX 4070",
-            pct: 41.0,
-            vram_used: 42 * gib / 10,
-            vram_total: 12 * gib,
-            temp_c: Option.Some(56.0),
-            power_w: Option.Some(78.0),
-            fan_pct: Option.Some(34.0)
-        }),
-        mem: Mem {
-            total: 32 * gib,
-            used: 138 * gib / 10,
-            cache: 94 * gib / 10,
-            free: 88 * gib / 10,
-            swap_used: 4 * gib / 10,
-            swap_total: 8 * gib
-        },
-        mounts,
-        procs,
-        apps,
-        cpu_hist: hist(cpu_hist),
-        temp_hist: hist(temp_hist),
-        gpu_hist: hist(gpu_hist)
+        gpu: Option.None,
+        mem: Mem { total: 0, used: 0, cache: 0, free: 0, swap_used: 0, swap_total: 0 },
+        mounts: [],
+        procs: [],
+        apps: [],
+        cpu_hist: [],
+        temp_hist: [],
+        gpu_hist: []
     }
 }
 

@@ -164,32 +164,55 @@ fn proc_cmp(a: heartbyte.collect.Proc, b: heartbyte.collect.Proc, col: u64, desc
     }
 }
 
-pub fn sorted_procs(move procs: Vec<heartbyte.collect.Proc>, col: u64, desc: bool) -> Vec<heartbyte.collect.Proc> {
-    procs.sort_by(|a, b| proc_cmp(a.clone(), b.clone(), col, desc))
-    procs
-}
-
-pub fn filter_procs(procs: Vec<heartbyte.collect.Proc>, query: str, scope: u64, me: str) -> Vec<heartbyte.collect.Proc> {
+pub fn filter_indices(procs: Vec<heartbyte.collect.Proc>, query: str, scope: u64, me: str) -> Vec<u64> {
     let q = std.text.ascii_lower_str(query)
-    let out: Vec<heartbyte.collect.Proc> = []
-    for p in procs {
-        if scope == 1 && p.user != me {
-            continue
+    let out: Vec<u64> = []
+    let i = 0u64
+    for _ in 0..procs.len() {
+        let keep = true
+        if scope == 1 && procs[i].user != me {
+            keep = false
         }
-        if scope == 2 && p.state != "R" {
-            continue
+        if scope == 2 && procs[i].state != "R" {
+            keep = false
         }
-        if q.len() > 0 {
-            let pname = std.text.ascii_lower_str(p.name.clone())
-            let puser = std.text.ascii_lower_str(p.user.clone())
-            let pcmd = std.text.ascii_lower_str(p.cmd.clone())
-            let hay = "${pname} ${puser} ${p.pid} ${pcmd}"
+        if keep && q.len() > 0 {
+            let pname = std.text.ascii_lower_str(procs[i].name.clone())
+            let puser = std.text.ascii_lower_str(procs[i].user.clone())
+            let pcmd = std.text.ascii_lower_str(procs[i].cmd.clone())
+            let hay = "${pname} ${puser} ${procs[i].pid} ${pcmd}"
             if !hay.contains(q) {
-                continue
+                keep = false
             }
         }
+        if keep {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
 
-        out.push(p.clone())
+pub fn sort_indices(mut idxs: Vec<u64>, procs: Vec<heartbyte.collect.Proc>, col: u64, desc: bool) {
+    idxs.sort_by(|a, b| proc_cmp(procs[a], procs[b], col, desc))
+}
+
+pub fn top_procs(procs: Vec<heartbyte.collect.Proc>, n: u64) -> Vec<heartbyte.collect.Proc> {
+    let idxs: Vec<u64> = []
+    let i = 0u64
+    for _ in 0..procs.len() {
+        idxs.push(i)
+        i += 1
+    }
+    sort_indices(mut idxs, procs, 4, true)
+    let out: Vec<heartbyte.collect.Proc> = []
+    let k = 0u64
+    for ix in idxs {
+        if k >= n {
+            break
+        }
+        out.push(procs[ix].clone())
+        k += 1
     }
     out
 }
@@ -279,16 +302,20 @@ test "sort filter tree" {
         mk_proc(1, 0, "init", "root", "S", 5.0),
         mk_proc(2, 1, "daemon", "root", "R", 9.0)
     ]
-    let sorted = sorted_procs(move procs.clone(), 4, true)
-    assert sorted[0].pid == 2
-    assert sorted[2].pid == 3
-    let sorted_asc = sorted_procs(move procs.clone(), 4, false)
-    assert sorted_asc[0].pid == 3
-    let mine = filter_procs(procs.clone(), "", 1, "root")
+    let all_idx = filter_indices(procs, "", 0, "")
+    sort_indices(mut all_idx, procs, 4, true)
+    assert procs[all_idx[0]].pid == 2
+    assert procs[all_idx[2]].pid == 3
+    let asc_idx = filter_indices(procs, "", 0, "")
+    sort_indices(mut asc_idx, procs, 4, false)
+    assert procs[asc_idx[0]].pid == 3
+    let mine = filter_indices(procs, "", 1, "root")
     assert mine.len() == 2
-    let named = filter_procs(procs.clone(), "DAEM", 0, "dev")
-    assert named.len() == 1 && named[0].pid == 2
-    let tree = tree_order(sorted_procs(move procs.clone(), 4, true))
+    let named = filter_indices(procs, "DAEM", 0, "dev")
+    assert named.len() == 1 && named[0] == 2
+    let top = top_procs(procs, 2)
+    assert top.len() == 2 && top[0].pid == 2
+    let tree = tree_order(procs.clone())
     assert tree[0].pid == 1
     assert depth_of(procs[0].clone(), procs.clone()) == 1
     assert depth_of(procs[1].clone(), procs.clone()) == 0
