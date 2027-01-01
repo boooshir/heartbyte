@@ -1,5 +1,11 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — v0.1.1 release
+
+- `package.blood` version bumped 0.1.0 → 0.1.1. Rebuilt release tarball and published `v0.1.1` at https://github.com/boooshir/heartbyte/releases/tag/v0.1.1 (asset `heartbyte-linux-x86_64.tar.gz`, 4.4 MB).
+- Verified from a non-repo directory via the raw GitHub one-liner: `latest` resolves to v0.1.1, downloads the archive, installs binary + `~/.local/lib/heartbyte/libwgpu_native.so` + desktop entry + icon; ldd resolves the bundled lib. Re-ran `./install.sh --latest` on this host.
+- Note: running the one-liner from inside a checkout that contains `./heartbyte` installs the local build instead of the release (intended local-build behavior); run from elsewhere to force release, or use `--latest`.
+
 ## 2027-01-01 — Detail stat cards on grid
 
 - Added `stat_card` helper: 62 px fixed-height card, single-line label 10.5 pt (via text_box, no wrap), single-line value 15 pt truncated, `track` bg, radius 8.
