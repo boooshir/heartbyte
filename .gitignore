@@ -8,3 +8,4 @@
 *.obj
 /system_monitor
 /heartbyte
+/dist/

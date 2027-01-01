@@ -12,6 +12,10 @@ UNINSTALL=0
 SKIP_WGPU="${SKIP_WGPU:-0}"
 WGPU_PREFIX="$HOME/.local/wgpu-native"
 WGPU_URL="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip"
+REPO="boooshir/heartbyte"
+RELEASE_TARBALL_URL="https://github.com/$REPO/releases/latest/download/heartbyte-linux-x86_64.tar.gz"
+LATEST=0
+BUNDLED_LIB=""
 
 usage() {
     cat <<'EOF'
@@ -19,11 +23,13 @@ Usage: ./install.sh [OPTIONS] [URL]
 
 Install heartbyte.
 
-  (no URL)        Install the locally built ./heartbyte binary.
-  URL             Download a heartbyte binary from URL and install it.
+  (no args)       Install the locally built ./heartbyte if present,
+                  otherwise download the latest GitHub release.
+  URL             Download a heartbyte binary or release .tar.gz from URL.
+  --latest        Download and install the latest GitHub release.
   --system        Install under /usr/local (uses sudo when needed).
-  --uninstall     Remove the binary, desktop entry, and app icon.
-  --skip-wgpu     Do not check or fetch wgpu-native v29.
+  --uninstall     Remove the binary, bundled webgpu lib, desktop entry, and icon.
+  --skip-wgpu     Do not check or fetch wgpu-native v29 (local/direct binary).
   --help          Show this help.
 
 Environment:
@@ -43,6 +49,7 @@ while [ $# -gt 0 ]; do
         --system) SYSTEM=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --skip-wgpu) SKIP_WGPU=1 ;;
+        --latest) LATEST=1 ;;
         --help|-h) usage; exit 0 ;;
         -*) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
         *)
@@ -69,6 +76,7 @@ ICON_DIR="$DATA_HOME/icons/hicolor/512x512/apps"
 DESKTOP_DIR="$DATA_HOME/applications"
 ICON_DEST="$ICON_DIR/$APP.png"
 DESKTOP_DEST="$DESKTOP_DIR/$APP.desktop"
+LIB_DIR="$(dirname "$INSTALL_DIR")/lib/heartbyte"
 
 run_as_root() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -106,6 +114,7 @@ remove_path() {
 uninstall_all() {
     REMOVED=0
     remove_path "$INSTALL_DIR/$APP"
+    remove_path "$LIB_DIR/libwgpu_native.so"
     remove_path "$ICON_DEST"
     remove_path "$DESKTOP_DEST"
     refresh_caches
@@ -167,26 +176,52 @@ is_elf() {
 }
 
 TMP_FILES=""
+TMP_DIRS=""
 cleanup() {
     for f in $TMP_FILES; do
         rm -f "$f"
     done
+    for d in $TMP_DIRS; do
+        rm -rf "$d"
+    done
 }
 trap cleanup EXIT
 
-src=""
-if [ -n "$DOWNLOAD_URL" ]; then
-    src="$(mktemp "${TMPDIR:-/tmp}/heartbyte.XXXXXX")"
-    TMP_FILES="$TMP_FILES $src"
-    echo "downloading $APP from $DOWNLOAD_URL ..."
-    fetch_to "$DOWNLOAD_URL" "$src"
-else
-    if [ ! -f "./$APP" ]; then
-        echo "error: ./$APP not found. Build it first (see README.md) or pass a URL." >&2
-        exit 1
-    fi
-    src="./$APP"
+if [ "$LATEST" -eq 1 ]; then
+    DOWNLOAD_URL="$RELEASE_TARBALL_URL"
+elif [ -z "$DOWNLOAD_URL" ] && [ ! -f "./$APP" ]; then
+    DOWNLOAD_URL="$RELEASE_TARBALL_URL"
 fi
+
+src=""
+case "$DOWNLOAD_URL" in
+    *.tar.gz|*.tgz)
+        rel_dir="$(mktemp -d "${TMPDIR:-/tmp}/heartbyte-release.XXXXXX")"
+        TMP_DIRS="$TMP_DIRS $rel_dir"
+        echo "downloading heartbyte release from $DOWNLOAD_URL ..."
+        fetch_to "$DOWNLOAD_URL" "$rel_dir/release.tar.gz"
+        tar -xzf "$rel_dir/release.tar.gz" -C "$rel_dir"
+        src="$(find "$rel_dir" -maxdepth 3 -type f -name "$APP" | head -n 1)"
+        BUNDLED_LIB="$(find "$rel_dir" -maxdepth 3 -type f -name "libwgpu_native.so" | head -n 1)"
+        if [ -z "$src" ] || [ -z "$BUNDLED_LIB" ]; then
+            echo "error: release archive did not contain $APP and libwgpu_native.so" >&2
+            exit 1
+        fi
+        ;;
+    "")
+        if [ ! -f "./$APP" ]; then
+            echo "error: ./$APP not found. Build it first (see README.md) or pass --latest/URL." >&2
+            exit 1
+        fi
+        src="./$APP"
+        ;;
+    *)
+        src="$(mktemp "${TMPDIR:-/tmp}/heartbyte.XXXXXX")"
+        TMP_FILES="$TMP_FILES $src"
+        echo "downloading $APP from $DOWNLOAD_URL ..."
+        fetch_to "$DOWNLOAD_URL" "$src"
+        ;;
+esac
 
 if [ ! -s "$src" ]; then
     echo "error: downloaded or local binary is empty" >&2
@@ -197,7 +232,9 @@ if ! is_elf "$src"; then
     exit 1
 fi
 
-ensure_wgpu
+if [ -z "$BUNDLED_LIB" ]; then
+    ensure_wgpu
+fi
 
 # Binary
 target="$INSTALL_DIR/$APP"
@@ -211,6 +248,21 @@ else
     run_as_root install -m 755 "$src" "$target"
 fi
 echo "installed $target"
+
+# Bundled wgpu library for release archives ($ORIGIN/../lib/heartbyte).
+if [ -n "$BUNDLED_LIB" ]; then
+    lib_target="$LIB_DIR/libwgpu_native.so"
+    if [ "$SYSTEM" -eq 1 ]; then
+        run_as_root mkdir -p "$LIB_DIR"
+        run_as_root install -m 755 "$BUNDLED_LIB" "$lib_target"
+    elif mkdir -p "$LIB_DIR" 2>/dev/null && [ -w "$LIB_DIR" ]; then
+        install -m 755 "$BUNDLED_LIB" "$lib_target"
+    else
+        run_as_root mkdir -p "$LIB_DIR"
+        run_as_root install -m 755 "$BUNDLED_LIB" "$lib_target"
+    fi
+    echo "installed $lib_target"
+fi
 
 # Desktop entry
 desktop_tmp="$(mktemp "${TMPDIR:-/tmp}/heartbyte-desktop.XXXXXX")"
