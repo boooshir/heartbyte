@@ -855,21 +855,12 @@ fn apps_detail_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<
     v.col("app_detail", ui.Box { w, h, gap: 10.0, style: ps2 }) { mut v =>
         txt(mut v, "ad_name", heartbyte.model.truncate(a.name.clone(), 28), t.text, 20.0)
         txt(mut v, "ad_exe", heartbyte.model.truncate(a.exe.clone(), 44), t.muted, 12.0)
-        v.row("ad_stats", ui.Box { gap: 10.0 }) { mut v =>
-            let card_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0, pad: ui.Insets.all(10.0) })
-            v.col("ad_s1", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                txt(mut v, "l1", "cpu", t.muted, 11.0)
-                txt(mut v, "v1", heartbyte.model.pct_str(a.cpu_pct), t.text, 18.0)
-            }
-            v.col("ad_s2", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                txt(mut v, "l2", "memory", t.muted, 11.0)
-                txt(mut v, "v2", heartbyte.model.fmt_bytes_long(a.rss), t.text, 18.0)
-            }
-            v.col("ad_s3", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                txt(mut v, "l3", "main pid", t.muted, 11.0)
-                txt(mut v, "v3", "${a.main_pid}", t.text, 18.0)
-            }
-        }
+        v.grid("ad_stats", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }], |mut v| {
+            stat_card(mut v, "ad_s1", "cpu", heartbyte.model.pct_str(a.cpu_pct), t)
+            stat_card(mut v, "ad_s2", "memory", heartbyte.model.fmt_bytes_long(a.rss), t)
+            stat_card(mut v, "ad_s3", "main pid", "${a.main_pid}", t)
+            stat_card(mut v, "ad_s4", "uptime", heartbyte.model.fmt_uptime(a.uptime_s), t)
+        })
         if a.windows.len() > 0 {
             txt(mut v, "ad_win_h", "Windows", t.muted, 12.0)
             let wi = 0u64
@@ -962,6 +953,16 @@ fn state_word(state: str) -> str {
         "idle"
     } else {
         state.clone()
+    }
+}
+
+fn stat_card(mut v: ui.View<Msg>, key: str, label: str, value: str, t: heartbyte.theme.Theme) {
+    let card_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0, pad: ui.Insets.all(10.0) })
+    let l_st = v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(10.5) } })
+    let v_st = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(15.0), tabular_digits: true } })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(62.0), gap: 2.0, style: card_st, justify: ui.Justify.Center }) { mut v =>
+        v.text_box("lbl", label, ui.Sizing.Fill, ui.Sizing.Fixed(16.0), l_st)
+        v.text_box("val", value, ui.Sizing.Fill, ui.Sizing.Fixed(22.0), v_st)
     }
 }
 
@@ -1134,27 +1135,12 @@ fn procs_detail_panel(s: State, display: Vec<heartbyte.collect.Proc>, sel_ix_opt
             v.col("pd_cmd_box", ui.Box { w: .Fill, h: .Hug, style: cmd_box }) { mut v =>
                 txt(mut v, "pd_cmd", heartbyte.model.truncate(p.cmd.clone(), if narrow { 140 } else { 70 }), t.text, 12.0)
             }
-            let card_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0, pad: ui.Insets.all(10.0) })
-            v.row("pd_stats1", ui.Box { gap: 10.0 }) { mut v =>
-                v.col("pd_s1", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                    txt(mut v, "l1", "cpu", t.muted, 11.0)
-                    txt(mut v, "v1", heartbyte.model.pct_str(p.cpu_pct), t.text, 18.0)
-                }
-                v.col("pd_s2", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                    txt(mut v, "l2", "resident memory", t.muted, 11.0)
-                    txt(mut v, "v2", heartbyte.model.fmt_bytes_long(p.rss), t.text, 18.0)
-                }
-            }
-            v.row("pd_stats2", ui.Box { gap: 10.0 }) { mut v =>
-                v.col("pd_s3", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                    txt(mut v, "l3", "state", t.muted, 11.0)
-                    txt(mut v, "v3", state_word(p.state.clone()), t.text, 18.0)
-                }
-                v.col("pd_s4", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
-                    txt(mut v, "l4", "threads", t.muted, 11.0)
-                    txt(mut v, "v4", "${p.threads}", t.text, 18.0)
-                }
-            }
+            v.grid("pd_stats", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }], |mut v| {
+                stat_card(mut v, "pd_s1", "cpu", heartbyte.model.pct_str(p.cpu_pct), t)
+                stat_card(mut v, "pd_s2", "memory", heartbyte.model.fmt_bytes_long(p.rss), t)
+                stat_card(mut v, "pd_s3", "state", state_word(p.state.clone()), t)
+                stat_card(mut v, "pd_s4", "threads", "${p.threads}", t)
+            })
             if narrow {
                 v.spacer("pd_sp", ui.Sizing.Fill, ui.Sizing.Fixed(4.0))
             } else {

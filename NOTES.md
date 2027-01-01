@@ -1,5 +1,12 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — Detail stat cards on grid
+
+- Added `stat_card` helper: 62 px fixed-height card, single-line label 10.5 pt (via text_box, no wrap), single-line value 15 pt truncated, `track` bg, radius 8.
+- Processes detail: 2×2 `v.grid` `[Fr 1, Fr 1]` with labels cpu / memory / state / threads; "resident memory" shortened to "memory" so it stays on one line.
+- Applications detail: 2×2 grid with cpu / memory / main pid / uptime (uptime added as 4th card for symmetry).
+- Verified screenshot: cards equal width/height, no text wrapping. Checks green (`blood check`, 26 tests, lint 0, build); release tarball rebuilt and re-uploaded to v0.1.0; reinstalled with `./install.sh --latest`.
+
 ## 2027-01-01 — Processes responsive + sort arrows
 
 - Split Processes into `processes`, `procs_table_panel`, `procs_rows`, `procs_detail_panel`.
