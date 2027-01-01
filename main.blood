@@ -1,6 +1,6 @@
 namespace heartbyte
 
-const APP_VERSION: str = "0.1.2"
+const APP_VERSION: str = "0.1.3"
 const APP_CREATOR: str = "@boooshir"
 const APP_LICENSE: str = "MIT License"
 
@@ -22,6 +22,7 @@ pub enum Msg {
     CloseTheme
     ToggleAbout
     CloseAbout
+    CheckUpdate
     AskSignal { pid: i64, sig: i64 }
     ConfirmSignal
     Cancel
@@ -56,6 +57,7 @@ pub struct State {
     confirm_app_starts: Vec<u64> = []
     theme_menu: bool = false
     about_open: bool = false
+    update_status: str = ""
     cpu_prev: Option<heartbyte.collect.CpuSample> = Option.None
     prev_disks: Vec<heartbyte.collect.DiskSample> = []
     prev_ms: i64 = 0
@@ -1274,8 +1276,14 @@ fn about_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     v.spacer("about_lic_sp", ui.Sizing.Fill, ui.Sizing.Hug)
                     v.text("about_lic_val", APP_LICENSE, val_st)
                 }
-                v.row("about_actions", ui.Box { w: .Fill, h: .Hug, justify: ui.Justify.End }) { mut v =>
+                if s.update_status.len() > 0 {
+                    let status_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) } })
+                    v.text("about_update_status", s.update_status.clone(), status_st)
+                }
+                v.row("about_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: ui.Justify.End }) { mut v =>
+                    let check_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                     let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                    v.button_styled("about_check_update", "Check for updates", check_st, Msg.CheckUpdate)
                     v.button_styled("about_close", "Close", close_st, Msg.CloseAbout)
                 }
             }
@@ -1365,6 +1373,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.CloseAbout => s.about_open = false
+        Msg.CheckUpdate => {}
         Msg.SelectPid { pid } => s.sel_pid = pid
         Msg.SelectApp { ix } => s.sel_app = ix
         Msg.ShowAppInProcs { ix } => {
@@ -1560,11 +1569,62 @@ fn collect_and_update(mut s: State) needs { std.sys.Host, std.mem.Arena, heartby
     }
 }
 
+fn parse_latest_tag(body: str) -> Option<str> {
+    let key = "\"tag_name\""
+    try {
+        let pos = body.find(key)?
+        let after_key = body[pos + key.len()..body.len()]
+        let colon = after_key.find(":")?
+        let after_colon = after_key[colon + 1..after_key.len()]
+        let q1 = after_colon.find("\"")?
+        let rest = after_colon[q1 + 1..after_colon.len()]
+        let q2 = rest.find("\"")?
+        Option.Some(rest[0..q2].clone())
+    } catch {
+        std.NotFound { .. } => Option.None
+    }
+}
+
+fn check_update_status(current: str, latest_tag: str) -> str {
+    let norm = if latest_tag.starts_with("v") {
+        latest_tag[1..latest_tag.len()].clone()
+    } else {
+        latest_tag.clone()
+    }
+    if norm == current {
+        "Up to date (v${current})"
+    } else {
+        "Update available: ${latest_tag} — run ./install.sh --update"
+    }
+}
+
+fn fetch_latest_update() -> str needs { std.sys.Host } {
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-fsSL")
+    cmd.args.push("--max-time")
+    cmd.args.push("5")
+    cmd.args.push("https://api.github.com/repos/boooshir/heartbyte/releases/latest")
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return "Update check failed (curl not found or offline)",
+        std.sys.Nonzero { .. } => return "Update check failed (offline or rate-limited)"
+    }
+    match parse_latest_tag(out.stdout) {
+        Option.Some(tag) => check_update_status(APP_VERSION, tag),
+        Option.None => "Update check failed (no release tag found)"
+    }
+}
+
 fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, heartbyte.collect.ProcKill, std.mem.Arena, heartbyte.collect.FsStat } {
     match move m {
         Msg.Tick => {
             collect_and_update(mut s)
             on(mut s, Msg.Tick, mut cmds)
+        }
+        Msg.CheckUpdate => {
+            s.update_status = fetch_latest_update()
+            on(mut s, Msg.CheckUpdate, mut cmds)
         }
         Msg.AskSignal { pid, sig } => {
             let expected = match heartbyte.collect.read_start_time(pid) {
@@ -1618,6 +1678,19 @@ fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys
             }
         }
     }
+}
+
+test "parse_latest_tag and check_update_status" {
+    let sample = "{\"tag_name\": \"v0.1.2\", \"name\": \"heartbyte v0.1.2\"}"
+    match parse_latest_tag(sample) {
+        Option.Some(tag) => {
+            assert tag == "v0.1.2"
+            assert check_update_status("0.1.2", tag) == "Up to date (v0.1.2)"
+            assert check_update_status("0.1.1", tag) == "Update available: v0.1.2 — run ./install.sh --update"
+        }
+        Option.None => assert false
+    }
+    assert parse_latest_tag("{}") is Option.None
 }
 
 test "on switches screen, theme, pause and signal confirm" {

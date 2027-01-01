@@ -27,6 +27,7 @@ Install heartbyte.
                   otherwise download the latest GitHub release.
   URL             Download a heartbyte binary or release .tar.gz from URL.
   --latest        Download and install the latest GitHub release.
+  --update        Update an existing install to the latest GitHub release.
   --system        Install under /usr/local (uses sudo when needed).
   --uninstall     Remove the binary, bundled webgpu lib, desktop entry, and icon.
   --skip-wgpu     Do not check or fetch wgpu-native v29 (local/direct binary).
@@ -49,7 +50,7 @@ while [ $# -gt 0 ]; do
         --system) SYSTEM=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --skip-wgpu) SKIP_WGPU=1 ;;
-        --latest) LATEST=1 ;;
+        --latest|--update) LATEST=1 ;;
         --help|-h) usage; exit 0 ;;
         -*) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
         *)

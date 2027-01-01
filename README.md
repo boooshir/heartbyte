@@ -158,6 +158,28 @@ install -Dm755 heartbyte-linux-x86_64/libwgpu_native.so ~/.local/lib/heartbyte/l
 
 First run writes the chosen theme name to `~/.config/heartbyte/theme.txt` and reads user themes from `~/.config/heartbyte/themes/*.json`.
 
+## Update
+
+Re-run the installer with `--update` (or `--latest`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/boooshir/heartbyte/master/install.sh | sh -s -- --update
+```
+
+For a system-wide install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/boooshir/heartbyte/master/install.sh | sh -s -- --system --update
+```
+
+From a local clone:
+
+```sh
+./install.sh --update
+```
+
+Your saved theme and user themes under `~/.config/heartbyte/` are preserved.
+
 ## Uninstall
 
 ```sh
