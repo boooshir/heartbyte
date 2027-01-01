@@ -1,5 +1,13 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — Prebuilt release + one-line install
+
+- Portable release build: wrapper at `$WGPU_PREFIX/bin/wgpu-clang-release` adds `-Wl,-rpath,"\$ORIGIN/../lib/heartbyte:$prefix/lib"` (Blood only accepts wrappers inside `$prefix/bin`). RUNPATH recorded by readelf: `$ORIGIN/../lib/heartbyte:/home/boshir/.local/wgpu-native/lib:/usr/local/lib`.
+- `package-release.sh` builds `dist/heartbyte-linux-x86_64.tar.gz` (4.2 MB) containing `heartbyte` + patched `libwgpu_native.so`; engine adds `/dist/` to `.gitignore`.
+- `install.sh`: no args with no local `./heartbyte` → downloads latest GitHub release tarball; `--latest` forces it; `.tar.gz` URLs accepted; archive installs binary to `$INSTALL_DIR` and lib to `<parent>/lib/heartbyte/libwgpu_native.so`, skipping the wgpu fetch. Uninstall removes the bundled lib too.
+- Published `v0.1.0` at https://github.com/boooshir/heartbyte/releases/tag/v0.1.0 (asset `heartbyte-linux-x86_64.tar.gz`). README has the quick-install one-liner `curl -fsSL https://raw.githubusercontent.com/boooshir/heartbyte/master/install.sh | sh`.
+- End-to-end tested in a temp HOME via the raw GitHub one-liner: downloaded release, installed binary+lib+desktop+icon, ldd resolved `../lib/heartbyte/libwgpu_native.so`; uninstall cleaned all files. Also ran `./install.sh --latest` on this host.
+
 ## 2027-01-01 — 15 built-in themes + scrollable theme dropdown
 
 - `theme.builtin_json()` now has 15 Zed-format themes: Heartbyte Dark, Heartbyte Light, Gruvbox Dark, Gruvbox Light, One Dark, Catppuccin Mocha, Tokyo Night, Dracula, Nord, Solarized Dark, Ayu Dark, Kanagawa, Rose Pine, Everforest, One Light (3 light, 12 dark).
