@@ -46,6 +46,9 @@ PKG="heartbyte-linux-$ARCH"
 mkdir -p "$STAGE/$PKG" "$OUT_DIR"
 cp "./$APP" "$STAGE/$PKG/$APP"
 cp "$WGPU_PREFIX/lib/libwgpu_native.so" "$STAGE/$PKG/libwgpu_native.so"
+if [ -f LICENSE ]; then
+    cp LICENSE "$STAGE/$PKG/LICENSE"
+fi
 chmod 755 "$STAGE/$PKG/$APP" "$STAGE/$PKG/libwgpu_native.so"
 
 TARBALL="$OUT_DIR/heartbyte-linux-$ARCH.tar.gz"

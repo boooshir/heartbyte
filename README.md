@@ -214,3 +214,11 @@ Mouse and in-app buttons cover selection, sorting, theme selection, confirmation
 - `start_time` is re-read before sending a signal; pid reuse aborts.
 - pid 1 and heartbyte's own pid are refused.
 - Runs unprivileged; `EPERM` is shown as a message.
+
+## License
+
+heartbyte is licensed under the MIT License. See [LICENSE](LICENSE).
+
+Copyright (c) 2027 bashir ahmad.
+
+Prebuilt release tarballs bundle `libwgpu_native.so` from wgpu-native v29, which is dual-licensed under MIT OR Apache-2.0. The Blood toolchain and `pkg/ui` remain under their own licenses.
