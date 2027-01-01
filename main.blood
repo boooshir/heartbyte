@@ -942,10 +942,10 @@ fn display_procs(s: State) -> Vec<heartbyte.collect.Proc> {
     }
 }
 
-fn find_proc_index(procs: Vec<heartbyte.collect.Proc>, pid: i64) -> Option<u64> {
+fn find_display_index(display: Vec<heartbyte.collect.Proc>, pid: i64) -> Option<u64> {
     let i = 0u64
-    for _ in 0..procs.len() {
-        if procs[i].pid == pid {
+    for _ in 0..display.len() {
+        if display[i].pid == pid {
             return Option.Some(i)
         }
         i += 1
@@ -995,6 +995,15 @@ fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, col
 fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     let snap = s.snap
     let display = display_procs(s)
+    // Effective selection: keep s.sel_pid if visible, else fall back to the first row.
+    let sel_ix_opt: Option<u64> = match find_display_index(display, s.sel_pid) {
+        Option.Some(ix) => Option.Some(ix),
+        Option.None => if display.len() > 0 { Option.Some(0u64) } else { Option.None }
+    }
+    let effective_pid: i64 = match sel_ix_opt {
+        Option.Some(ix) => display[ix].pid,
+        Option.None => 0
+    }
     let pvw = v.width()
     let narrow = pvw < 1100.0
     let detail_w = if narrow { 240.0 } else { 280.0 }
@@ -1057,7 +1066,7 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                         let i = 0u64
                         for _ in 0..display.len() {
                             let p = display[i].clone()
-                            let sel = s.sel_pid == p.pid
+                            let sel = effective_pid == p.pid
                             let row_st = if sel {
                                 v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
                             } else {
@@ -1104,18 +1113,8 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     }
                 }
             }
-            let selected_p = match find_proc_index(snap.procs, s.sel_pid) {
-                Option.Some(found) => snap.procs[found].clone(),
-                Option.None => {
-                    if snap.procs.len() > 0 {
-                        snap.procs[0].clone()
-                    } else {
-                        heartbyte.collect.Proc { pid: 0, ppid: 0, start_time: 0, name: "", user: "", state: "", cpu_pct: 0.0, rss: 0, threads: 0, cmd: "" }
-                    }
-                }
-            }
-            if snap.procs.len() > 0 {
-                let p = selected_p
+            if sel_ix_opt is Option.Some(ix) {
+                let p = display[ix].clone()
                 let ps2 = panel_style(mut v, t)
                 v.col("proc_detail", ui.Box { w: .Fixed(detail_w), h: .Fill, gap: 10.0, style: ps2 }) { mut v =>
                     txt(mut v, "pd_name", p.name.clone(), t.text, 16.0)

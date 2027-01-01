@@ -1,5 +1,11 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — Processes default selection fix
+
+- Detail panel used `snap.procs[0]` (pid 1, systemd) when `sel_pid` did not match, while the table highlighted nothing.
+- `processes()` now computes one effective selection: `s.sel_pid` if visible in the filtered/sorted `display`, else `display[0]`, else none. Highlight and detail both use it; empty filter result hides the detail panel instead of showing systemd.
+- Verified screenshot on Processes: top CPU process highlighted, detail matches. Rebuilt release tarball and re-uploaded `v0.1.0` asset; reinstalled with `./install.sh --latest`.
+
 ## 2027-01-01 — Prebuilt release + one-line install
 
 - Portable release build: wrapper at `$WGPU_PREFIX/bin/wgpu-clang-release` adds `-Wl,-rpath,"\$ORIGIN/../lib/heartbyte:$prefix/lib"` (Blood only accepts wrappers inside `$prefix/bin`). RUNPATH recorded by readelf: `$ORIGIN/../lib/heartbyte:/home/boshir/.local/wgpu-native/lib:/usr/local/lib`.
