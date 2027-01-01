@@ -1,0 +1,312 @@
+namespace heartbyte.model
+
+pub struct History {
+    samples: Vec<f64>
+    cap: u64
+}
+
+pub fn History.new(cap: u64) -> History {
+    History { samples: [], cap }
+}
+
+pub fn History.push(mut h: History, v: f64) {
+    h.samples.push(v)
+    if h.samples.len() > h.cap {
+        let _ = h.samples.remove(0) ?? 0.0
+    }
+}
+
+pub fn History.values(h: History) -> Vec<f64> {
+    h.samples.clone()
+}
+
+fn tenths(x: f64) -> u64 {
+    (x * 10.0 + 0.5).to_u64()
+}
+
+pub fn truncate(s: str, max: u64) -> str {
+    let total = 0u64
+    for _c: u32 in s.chars() {
+        total += 1
+    }
+    if total <= max {
+        return s.clone()
+    }
+    let out = ""
+    let i = 0u64
+    let keep = if max > 0 { max - 1 } else { 0 }
+    for c: u32 in s.chars() {
+        if i < keep {
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+        i += 1
+    }
+    out.push("…")
+    out
+}
+
+pub fn fmt1(x: f64) -> str {
+    let t = tenths(x)
+    "${t / 10}.${t % 10}"
+}
+
+pub fn pct_str(x: f64) -> str {
+    let t = tenths(x)
+    "${t / 10}.${t % 10}%"
+}
+
+pub fn pct_int_str(x: f64) -> str {
+    "${(x + 0.5).to_u64()}%"
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    let gib: u64 = 1073741824
+    let mib: u64 = 1048576
+    if n >= gib {
+        let t = tenths(n.to_f64() / gib.to_f64())
+        if t % 10 == 0 {
+            "${t / 10} G"
+        } else {
+            "${t / 10}.${t % 10} G"
+        }
+    } else if n >= mib {
+        let t = tenths(n.to_f64() / mib.to_f64())
+        if t % 10 == 0 {
+            "${t / 10} M"
+        } else {
+            "${t / 10}.${t % 10} M"
+        }
+    } else if n == 0 {
+        "0"
+    } else {
+        "${n}"
+    }
+}
+
+pub fn fmt_bytes_long(n: u64) -> str {
+    let gib: u64 = 1073741824
+    let mib: u64 = 1048576
+    if n >= gib {
+        let t = tenths(n.to_f64() / gib.to_f64())
+        "${t / 10}.${t % 10} GiB"
+    } else {
+        let t = tenths(n.to_f64() / mib.to_f64())
+        "${t / 10}.${t % 10} MiB"
+    }
+}
+
+pub fn fmt_uptime(secs: u64) -> str {
+    let d = secs / 86400
+    let h = (secs % 86400) / 3600
+    let m = (secs % 3600) / 60
+    if d > 0 {
+        if m > 0 {
+            "${d}d ${h}h ${m}m"
+        } else {
+            "${d}d ${h}h"
+        }
+    } else if h > 0 {
+        if m > 0 {
+            "${h}h ${m}m"
+        } else {
+            "${h}h"
+        }
+    } else {
+        "${m}m"
+    }
+}
+
+pub fn fmt_clock(secs: u64) -> str {
+    let d = secs / 86400
+    let h = (secs % 86400) / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    if d > 0 {
+        "${d}d ${h}:${m}:${s}"
+    } else {
+        "${h}:${m}:${s}"
+    }
+}
+
+fn cmp_f64(a: f64, b: f64) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+fn rev_ord(o: std.Ordering) -> std.Ordering {
+    match o {
+        std.Ordering.Less => std.Ordering.Greater,
+        std.Ordering.Greater => std.Ordering.Less,
+        std.Ordering.Equal => std.Ordering.Equal
+    }
+}
+
+fn proc_cmp(a: heartbyte.collect.Proc, b: heartbyte.collect.Proc, col: u64, desc: bool) -> std.Ordering {
+    let base = match col {
+        0 => std.Ord.cmp(a.pid, b.pid),
+        1 => std.Ord.cmp(std.text.ascii_lower_str(a.name.clone()), std.text.ascii_lower_str(b.name.clone())),
+        2 => std.Ord.cmp(std.text.ascii_lower_str(a.user.clone()), std.text.ascii_lower_str(b.user.clone())),
+        3 => std.Ord.cmp(a.state.clone(), b.state.clone()),
+        5 => std.Ord.cmp(a.rss, b.rss),
+        6 => std.Ord.cmp(a.threads, b.threads),
+        7 => std.Ord.cmp(std.text.ascii_lower_str(a.cmd.clone()), std.text.ascii_lower_str(b.cmd.clone())),
+        _ => cmp_f64(a.cpu_pct, b.cpu_pct)
+    }
+    if desc {
+        rev_ord(base)
+    } else {
+        base
+    }
+}
+
+pub fn sorted_procs(move procs: Vec<heartbyte.collect.Proc>, col: u64, desc: bool) -> Vec<heartbyte.collect.Proc> {
+    procs.sort_by(|a, b| proc_cmp(a.clone(), b.clone(), col, desc))
+    procs
+}
+
+pub fn filter_procs(procs: Vec<heartbyte.collect.Proc>, query: str, scope: u64, me: str) -> Vec<heartbyte.collect.Proc> {
+    let q = std.text.ascii_lower_str(query)
+    let out: Vec<heartbyte.collect.Proc> = []
+    for p in procs {
+        if scope == 1 && p.user != me {
+            continue
+        }
+        if scope == 2 && p.state != "R" {
+            continue
+        }
+        if q.len() > 0 {
+            let pname = std.text.ascii_lower_str(p.name.clone())
+            let puser = std.text.ascii_lower_str(p.user.clone())
+            let pcmd = std.text.ascii_lower_str(p.cmd.clone())
+            let hay = "${pname} ${puser} ${p.pid} ${pcmd}"
+            if !hay.contains(q) {
+                continue
+            }
+        }
+
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn depth_of(p: heartbyte.collect.Proc, all: Vec<heartbyte.collect.Proc>) -> u64 {
+    let depth = 0u64
+    let cur = p.ppid
+    for _ in 0..32 {
+        if cur <= 0 {
+            break
+        }
+        let next: i64 = 0
+        let found = false
+        for q in all {
+            if q.pid == cur {
+                found = true
+                next = q.ppid
+                break
+            }
+        }
+        if !found {
+            break
+        }
+        depth += 1
+        cur = next
+    }
+    depth
+}
+
+fn contains_pid(list: Vec<heartbyte.collect.Proc>, pid: i64) -> bool {
+    let i = 0u64
+    for _ in 0..list.len() {
+        if list[i].pid == pid {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn dfs_children(all: Vec<heartbyte.collect.Proc>, parent: i64, move out: Vec<heartbyte.collect.Proc>) -> Vec<heartbyte.collect.Proc> {
+    let res = out
+    let i = 0u64
+    for _ in 0..all.len() {
+        let p = all[i].clone()
+        if p.ppid == parent {
+            res.push(p.clone())
+            res = dfs_children(all, p.pid, move res)
+        }
+        i += 1
+    }
+    res
+}
+
+pub fn tree_order(all: Vec<heartbyte.collect.Proc>) -> Vec<heartbyte.collect.Proc> {
+    let out: Vec<heartbyte.collect.Proc> = []
+    let i = 0u64
+    for _ in 0..all.len() {
+        let p = all[i].clone()
+        if p.ppid <= 0 || !contains_pid(all, p.ppid) {
+            out.push(p.clone())
+            out = dfs_children(all, p.pid, move out)
+        }
+        i += 1
+    }
+    let j = 0u64
+    for _ in 0..all.len() {
+        let p = all[j].clone()
+        if !contains_pid(out, p.pid) {
+            out.push(p.clone())
+        }
+        j += 1
+    }
+    out
+}
+
+priv fn mk_proc(pid: i64, ppid: i64, name: str, user: str, state: str, cpu_pct: f64) -> heartbyte.collect.Proc {
+    heartbyte.collect.Proc {
+        pid, ppid, start_time: 1, name: name.clone(), user: user.clone(), state: state.clone(), cpu_pct,
+        rss: 1024, threads: 1, cmd: name.clone()
+    }
+}
+
+test "sort filter tree" {
+    let procs: Vec<heartbyte.collect.Proc> = [
+        mk_proc(3, 1, "child", "dev", "S", 1.0),
+        mk_proc(1, 0, "init", "root", "S", 5.0),
+        mk_proc(2, 1, "daemon", "root", "R", 9.0)
+    ]
+    let sorted = sorted_procs(move procs.clone(), 4, true)
+    assert sorted[0].pid == 2
+    assert sorted[2].pid == 3
+    let sorted_asc = sorted_procs(move procs.clone(), 4, false)
+    assert sorted_asc[0].pid == 3
+    let mine = filter_procs(procs.clone(), "", 1, "root")
+    assert mine.len() == 2
+    let named = filter_procs(procs.clone(), "DAEM", 0, "dev")
+    assert named.len() == 1 && named[0].pid == 2
+    let tree = tree_order(sorted_procs(move procs.clone(), 4, true))
+    assert tree[0].pid == 1
+    assert depth_of(procs[0].clone(), procs.clone()) == 1
+    assert depth_of(procs[1].clone(), procs.clone()) == 0
+}
+
+test "history keeps at most cap samples" {
+    let h = History.new(3)
+    h.push(1.0)
+    h.push(2.0)
+    h.push(3.0)
+    h.push(4.0)
+    assert h.values().len() == 3
+    assert h.values()[2] == 4.0
+}
+
+test "formatters" {
+    assert pct_int_str(29.4) == "29%"
+    assert pct_str(9.8) == "9.8%"
+    assert fmt_bytes(0) == "0"
+    assert fmt_uptime(22 * 60) == "22m"
+}
