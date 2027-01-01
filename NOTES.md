@@ -1,5 +1,46 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-01 — 15 built-in themes + scrollable theme dropdown
+
+- `theme.builtin_json()` now has 15 Zed-format themes: Heartbyte Dark, Heartbyte Light, Gruvbox Dark, Gruvbox Light, One Dark, Catppuccin Mocha, Tokyo Night, Dracula, Nord, Solarized Dark, Ayu Dark, Kanagawa, Rose Pine, Everforest, One Light (3 light, 12 dark).
+- Theme dropdown: height capped to `min(80 + n*36, vh - 110)`, list wrapped in `v.scroll("theme_list_scroll")` inside the panel, item font 12 pt*scale; all 15 fit at 941x1024 and scrolls on smaller windows.
+- Test updated to expect 15 themes and last name One Light.
+- Checks green: `blood check`, `blood test` (26 passed), `blood lint` (0 warnings), `blood build`. Screenshot verified all 15 entries render in the dropdown. Reinstalled to `~/.local/bin`.
+
+## 2027-01-01 — Graph refresh + OpenMono default font
+
+- Graph bug after memory cleanup: removing fake history exposed `x = i/(n-1)*w` stretching, so each new sample rescaled the whole chart. `graph()` now uses a fixed 60-slot right-aligned time axis (`x = (60-n+i)/59 * w`): samples scroll in from the right, no rescale.
+- Graph style: gradient area fill via `Ctx.tri` per-vertex colours (top `over_srgb(panel, color, 0.42)`, bottom 0.03), 3 faint grid lines at 25/50/75 %, 1.5 px round-cap line, 2 px current-value square at newest sample. Temperature graph y-scale now 30 °C to the real `limit_c` (fallback 80). Triangle count: 59*2 fill + 2 marker = 120 of 128.
+- Default font: registered OpenMono as user face with `r.font(ui.FACE_USER, "OpenMono", 0u8)` and set `face: ui.FACE_USER` on every `ui.Font` in `main.blood` (txt, cells, headers, labels, field spec). All buttons switched from plain `v.button` to themed `button_styled` with the OpenMono face added.
+- Re-ran `./install.sh` so `~/.local/bin/heartbyte` has the changes.
+- Checks: `blood check`, `blood test` (26 passed), `blood lint` (0 warnings), `blood build` ok. Screenshot verified: graph fills right-aligned and text renders in OpenMono.
+- Font scale: `const FONT_SCALE: f32 = 1.18` with `fs(pt)` applied to every `ui.Font` size in `main.blood`. Header adjusted: compact threshold now `vw < 1100`; when labels are shown in compact (900–1100) the brand text hides (logo only, brand width 28) and tab widths are [108,142,118] (row 384, label 12 pt*scale); compact stats cells 64 px in a 208 px row; non-compact brand width 160.
+- A wide window (1896 px) was captured with another window overlapping; under it the 50/50 CPU chart/cores split and side-by-side GPU/Memory, Disks/Top panels render as expected.
+
+## 2027-01-01 — Memory panel redesign + local install
+
+- Memory panel: header row (Memory label + 28 pt pct left, "used of total" right), 16 px stacked bar, 3 equal legend columns (colour dot + label + value via `legend_item`), divider line, swap row with "disabled" when no swap, full-width 6 px swap bar.
+- `install.sh` installs binary + `.desktop` + 512 px icon under `$XDG_DATA_HOME` (or `/usr/local/share` with `--system`); icon embedded as base64 fallback for remote installs.
+- Installed on this host: `~/.local/bin/heartbyte`, `~/.local/share/applications/heartbyte.desktop`, `~/.local/share/icons/hicolor/512x512/apps/heartbyte.png`. Installed binary launched and rendered.
+
+## 2027-01-01 — Memory reduction pass
+
+Baseline idle RSS: ~93.1 MB after 3 s, 93.4 MB after 15 s (stable, no leak). smaps: Mesa/LLVM/Vulkan ~33 MB, `libwgpu_native.so` ~5 MB code, heap ~17 MB, rest binary/fonts.
+
+Option 1 — app-side allocations (committed in working tree):
+- Removed `State`/`Snapshot` clones at draw call sites (`header`, `footer`, screens, theme popover, overview sub-panels).
+- `display_procs` now filters and sorts by index (`model.filter_indices`, `sort_indices`) and materializes only matching `Proc` clones once; table iterates by index clone per row instead of cloning the whole display list; `top_procs` selects top N by sorted indices (no full `procs.clone()`).
+- `find_proc` → `find_proc_index` (index lookup, no full snapshot clone); `depth_of` uses borrowed procs.
+- `collect_procs` / `collect_apps` / `collect_mounts` called without cloning prev ticks, desktops, procs, disks.
+- Removed `fake_snapshot` and dead `sorted_procs`/`filter_procs`; production starts from `collect.blank_snapshot()` with empty histories, seeded by one real `collect_and_update` before the window loop.
+- Result: RSS essentially unchanged (93.1 → 91.0 MB after both options). Heap retention is largely wgpu/UI caches, not our transient clones; change still cuts allocation churn.
+
+Option 2 — wgpu-native rebuilt with `memory_hints: wgt::MemoryHints::MemoryUsage`:
+- Source: git clone `gfx-rs/wgpu-native` tag `v29.0.0.0` (plus `ffi/webgpu-headers` submodule), patch `src/conv.rs:481` from `Default::default()` to `wgt::MemoryHints::MemoryUsage`, `cargo build --release`.
+- Installed over `~/.local/wgpu-native/lib/libwgpu_native.so`; original kept at `libwgpu_native.so.orig-v29` (restore by copying back).
+- Result: idle RSS ~91.0 MB (from 93.1 MB); GPU memory blocks now start at 8 MiB device / 4 MiB CPU instead of 128/64 MiB per `pkg/ui/README.md`. App renders normally (screenshot verified).
+- Note: `install.sh` still fetches the official release archive for other machines; this patched library lives only in this user's `~/.local/wgpu-native`.
+
 ## 2027-01-01 — Theme dropdown no longer shifts content
 
 - Cause: opening the menu added a zero-height `theme_anchor` row into the root column; the root's `gap: 12` then added one extra 12 px gap, pushing content down.
