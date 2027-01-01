@@ -1,0 +1,1516 @@
+namespace heartbyte
+
+pub enum Msg {
+    Tick
+    Go { ix: u64 }
+    TogglePause
+    Faster
+    Slower
+    Query { text: str }
+    Scope { ix: u64 }
+    ToggleTree
+    Sort { col: u64 }
+    SetTheme { ix: u64 }
+    SelectPid { pid: i64 }
+    SelectApp { ix: u64 }
+    ShowAppInProcs { ix: u64 }
+    ToggleThemeMenu
+    CloseTheme
+    AskSignal { pid: i64, sig: i64 }
+    ConfirmSignal
+    Cancel
+    Quit
+}
+
+pub struct State {
+    screen: u64 = 0
+    snap: heartbyte.collect.Snapshot
+    themes: Vec<heartbyte.theme.Theme>
+    theme_ix: u64 = 0
+    config_theme: str = ""
+    query: str = ""
+    scope: u64 = 0
+    tree: bool = false
+    sort_col: u64 = 4
+    sort_desc: bool = true
+    sel_pid: i64 = 0
+    username: str = ""
+    error_msg: str = ""
+    prev_ticks: Vec<heartbyte.collect.ProcTick> = []
+    prev_jiffies_total: u64 = 0
+    desktops: Vec<heartbyte.collect.DesktopApp> = []
+    boot_time: u64 = 0
+    sel_app: u64 = 0
+    paused: bool = false
+    interval_ms: i64 = 1000
+    confirm_pid: i64 = 0
+    confirm_sig: i64 = 15
+    confirm_start: u64 = 0
+    confirm_app_pids: Vec<i64> = []
+    confirm_app_starts: Vec<u64> = []
+    theme_menu: bool = false
+    cpu_prev: Option<heartbyte.collect.CpuSample> = Option.None
+    prev_disks: Vec<heartbyte.collect.DiskSample> = []
+    prev_ms: i64 = 0
+    gpu_rc6: Option<u64> = Option.None
+    cpu_hist: heartbyte.model.History
+    temp_hist: heartbyte.model.History
+    gpu_hist: heartbyte.model.History
+}
+
+fn cur_theme(s: State) -> heartbyte.theme.Theme {
+    if s.themes.len() == 0 {
+        heartbyte.theme.heartbyte_dark()
+    } else if s.theme_ix < s.themes.len() {
+        s.themes[s.theme_ix].clone()
+    } else {
+        s.themes[0].clone()
+    }
+}
+
+fn txt(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32) {
+    let st = v.style(ui.Style { color: Option.Some(color), font: ui.Font { size_pt: size, tabular_digits: true } })
+    v.text(key, text, st)
+}
+
+fn panel_style(mut v: ui.View<Msg>, t: heartbyte.theme.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: Option.Some(t.panel),
+        border: Option.Some(t.line),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 14.0)
+    })
+}
+
+fn bar_canvas(mut v: ui.View<Msg>, key: str, w: f32, h: f32, frac: f64, color: ui.Color, track: ui.Color) {
+    let f_frac: f32 = frac.to_f32()
+    let clamped = if f_frac > 1.0 { 1.0 } else if f_frac < 0.0 { 0.0 } else { f_frac }
+    v.canvas_static(key, ui.Size { w, h }, |mut c: ui.canvas.Ctx| {
+        let bw = c.bounds.w
+        let bh = c.bounds.h
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, 0.0), ui.canvas.Pt.new(bw, bh), track, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, bh), ui.canvas.Pt.new(0.0, bh), track, 0u32)
+        let fw = bw * clamped
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(fw, 0.0), ui.canvas.Pt.new(fw, bh), color, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(fw, bh), ui.canvas.Pt.new(0.0, bh), color, 0u32)
+    })
+}
+
+fn graph(mut v: ui.View<Msg>, key: str, w: f32, h: f32, series: Vec<f64>, lo: f64, hi: f64, color: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c: ui.canvas.Ctx| {
+        let n = series.len()
+        if n < 2 {
+            return
+        }
+        let bw = c.bounds.w
+        let bh = c.bounds.h
+        let span = hi - lo
+        let i = 0u64
+        for _ in 0..(n - 1) {
+            let x0 = bw * i.to_f64().to_f32() / (n - 1).to_f64().to_f32()
+            let x1 = bw * (i + 1).to_f64().to_f32() / (n - 1).to_f64().to_f32()
+            let y0 = bh - ((series[i] - lo) / span * bh.to_f64()).to_f32()
+            let y1 = bh - ((series[i + 1] - lo) / span * bh.to_f64()).to_f32()
+            let ink = color.with_alpha(0.12)
+            c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x1, bh), ink, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, bh), ui.canvas.Pt.new(x0, bh), ink, 0u32)
+            i += 1
+        }
+        let j = 0u64
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color }
+        for _ in 0..(n - 1) {
+            let x0 = bw * j.to_f64().to_f32() / (n - 1).to_f64().to_f32()
+            let x1 = bw * (j + 1).to_f64().to_f32() / (n - 1).to_f64().to_f32()
+            let y0 = bh - ((series[j] - lo) / span * bh.to_f64()).to_f32()
+            let y1 = bh - ((series[j + 1] - lo) / span * bh.to_f64()).to_f32()
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+            j += 1
+        }
+    })
+}
+
+fn maxf(xs: Vec<f64>) -> f64 {
+    let m = 0.0
+    for x in xs {
+        if x > m {
+            m = x
+        }
+    }
+    m
+}
+
+fn icon_stroke(ink: ui.Color, k: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: 2.0 * k, ink, caps: ui.CAP_ROUND }
+}
+
+fn ip(x: f32, y: f32, k: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * k, y * k)
+}
+
+// Rounded rectangle matching lucide SVG paths (quadratic corners).
+fn icon_round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32, st: ui.canvas.StrokeStyle) {
+    let rr = if r > w / 2.0 { w / 2.0 } else { r }
+    let rh = if r > h / 2.0 { h / 2.0 } else { r }
+    c.line(ip(x + rr, y, k), ip(x + w - rr, y, k), st)
+    c.quad_bezier(ip(x + w - rr, y, k), ip(x + w, y, k), ip(x + w, y + rh, k), st)
+    c.line(ip(x + w, y + rh, k), ip(x + w, y + h - rh, k), st)
+    c.quad_bezier(ip(x + w, y + h - rh, k), ip(x + w, y + h, k), ip(x + w - rr, y + h, k), st)
+    c.line(ip(x + w - rr, y + h, k), ip(x + rr, y + h, k), st)
+    c.quad_bezier(ip(x + rr, y + h, k), ip(x, y + h, k), ip(x, y + h - rh, k), st)
+    c.line(ip(x, y + h - rh, k), ip(x, y + rh, k), st)
+    c.quad_bezier(ip(x, y + rh, k), ip(x, y, k), ip(x + rr, y, k), st)
+}
+
+// assets/overview.svg (lucide layout-grid)
+fn paint_icon_overview(mut c: ui.canvas.Ctx, ink: ui.Color, k: f32) {
+    let st = icon_stroke(ink, k)
+    icon_round_rect(mut c, 3.0, 3.0, 7.0, 7.0, 1.0, k, st)
+    icon_round_rect(mut c, 14.0, 3.0, 7.0, 7.0, 1.0, k, st)
+    icon_round_rect(mut c, 14.0, 14.0, 7.0, 7.0, 1.0, k, st)
+    icon_round_rect(mut c, 3.0, 14.0, 7.0, 7.0, 1.0, k, st)
+}
+
+// assets/application.svg (lucide monitor-dot)
+fn paint_icon_apps(mut c: ui.canvas.Ctx, ink: ui.Color, k: f32) {
+    let st = icon_stroke(ink, k)
+    c.line(ip(12.0, 17.0, k), ip(12.0, 21.0, k), st)
+    c.line(ip(8.0, 21.0, k), ip(16.0, 21.0, k), st)
+    c.line(ip(22.0, 12.307, k), ip(22.0, 15.0, k), st)
+    c.quad_bezier(ip(22.0, 15.0, k), ip(22.0, 17.0, k), ip(20.0, 17.0, k), st)
+    c.line(ip(20.0, 17.0, k), ip(4.0, 17.0, k), st)
+    c.quad_bezier(ip(4.0, 17.0, k), ip(2.0, 17.0, k), ip(2.0, 15.0, k), st)
+    c.line(ip(2.0, 15.0, k), ip(2.0, 5.0, k), st)
+    c.quad_bezier(ip(2.0, 5.0, k), ip(2.0, 3.0, k), ip(4.0, 3.0, k), st)
+    c.line(ip(4.0, 3.0, k), ip(12.693, 3.0, k), st)
+    c.arc(ip(19.0, 6.0, k), 3.0 * k, 0.0, 6.2831853, st)
+}
+
+// assets/process.svg (lucide cpu)
+fn paint_icon_procs(mut c: ui.canvas.Ctx, ink: ui.Color, k: f32) {
+    let st = icon_stroke(ink, k)
+    c.line(ip(12.0, 20.0, k), ip(12.0, 22.0, k), st)
+    c.line(ip(12.0, 2.0, k), ip(12.0, 4.0, k), st)
+    c.line(ip(17.0, 20.0, k), ip(17.0, 22.0, k), st)
+    c.line(ip(17.0, 2.0, k), ip(17.0, 4.0, k), st)
+    c.line(ip(2.0, 12.0, k), ip(4.0, 12.0, k), st)
+    c.line(ip(2.0, 17.0, k), ip(4.0, 17.0, k), st)
+    c.line(ip(2.0, 7.0, k), ip(4.0, 7.0, k), st)
+    c.line(ip(20.0, 12.0, k), ip(22.0, 12.0, k), st)
+    c.line(ip(20.0, 17.0, k), ip(22.0, 17.0, k), st)
+    c.line(ip(20.0, 7.0, k), ip(22.0, 7.0, k), st)
+    c.line(ip(7.0, 20.0, k), ip(7.0, 22.0, k), st)
+    c.line(ip(7.0, 2.0, k), ip(7.0, 4.0, k), st)
+    icon_round_rect(mut c, 4.0, 4.0, 16.0, 16.0, 2.0, k, st)
+    icon_round_rect(mut c, 8.0, 8.0, 8.0, 8.0, 1.0, k, st)
+}
+
+// assets/heartbyte-mark-bits.png: eight vertical bars forming a heartbeat heart.
+fn brand_bar(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let x1 = x + w
+    let y1 = y + h
+    c.tri_solid(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x1, y), ui.canvas.Pt.new(x1, y1), ink, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x, y1), ink, 0u32)
+}
+
+fn paint_brand_heart(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    // Source 512-space: bar width 40, pitch 56, x0 40; y-ranges measured from the asset.
+    let s: f32 = 28.0 / 512.0
+    let bw: f32 = 40.0 * s
+    let xs: Vec<f32> = [40.0, 96.0, 152.0, 208.0, 264.0, 320.0, 376.0, 432.0]
+    let ys: Vec<f32> = [136.0, 72.0, 72.0, 120.0, 120.0, 72.0, 72.0, 136.0]
+    let hs: Vec<f32> = [120.0, 256.0, 320.0, 344.0, 344.0, 320.0, 256.0, 120.0]
+    let i = 0u64
+    for _ in 0..8 {
+        brand_bar(mut c, xs[i] * s, ys[i] * s, bw, hs[i] * s, ink)
+        i += 1
+    }
+}
+
+fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let vw = v.width()
+    let compact = vw < 1000.0
+    let heart_red = heartbyte.theme.rgb(255, 70, 85)
+    let active_pill = ui.Color.over_srgb(t.bg, heart_red, 0.16)
+    v.row("hdr", ui.Box { h: .Fixed(52.0), gap: if compact { 8.0 } else { 20.0 }, pad: ui.Insets.xy(16.0, 8.0), align: ui.Align.Center }) { mut v =>
+        v.row("brand_row", ui.Box { w: .Fixed(if compact { 120.0 } else { 132.0 }), gap: 8.0, align: ui.Align.Center }) { mut v =>
+            v.canvas_static("brand_icon", ui.Size { w: 28.0, h: 28.0 }, |mut c: ui.canvas.Ctx| {
+                paint_brand_heart(mut c, heart_red)
+            })
+            txt(mut v, "brand", "heartbyte", t.text, 15.0)
+        }
+        let show_labels = vw >= 900.0
+        let titles: Vec<str> = ["Overview", "Applications", "Processes"]
+        let tws: Vec<f32> = if !show_labels {
+            [32.0, 32.0, 32.0]
+        } else if compact {
+            [96.0, 124.0, 108.0]
+        } else {
+            [116.0, 140.0, 120.0]
+        }
+        let tabs_w = if !show_labels {
+            112.0
+        } else if compact {
+            344.0
+        } else {
+            392.0
+        }
+        v.row("tabs", ui.Box { w: .Fixed(tabs_w), gap: 8.0, align: ui.Align.Center }) { mut v =>
+            let names: Vec<str> = ["overview", "apps", "procs"]
+            let i = 0u64
+            for _ in 0..3 {
+                let active = s.screen == i
+                let col = if active { heart_red } else { t.muted }
+                let which = i
+                let tw = tws[i]
+                v.col(names[i], ui.Box { w: .Fixed(tw), gap: 2.0, align: ui.Align.Center }) { mut v =>
+                    let pill_st = if active {
+                        v.style(ui.Style { bg: Option.Some(active_pill), radius: 7.0 })
+                    } else {
+                        v.style(ui.Style { bg: Option.Some(ui.Color.clear()), radius: 7.0 })
+                    }
+                    v.row("tab_pill", ui.Box { w: .Fixed(tw), h: .Fixed(30.0), gap: if show_labels { 6.0 } else { 0.0 }, style: pill_st, align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+                        v.canvas_static("tab_icon", ui.Size { w: 18.0, h: 18.0 }, |mut c: ui.canvas.Ctx| {
+                            let k: f32 = 18.0 / 24.0
+                            if which == 0 {
+                                paint_icon_overview(mut c, col, k)
+                            } else if which == 1 {
+                                paint_icon_apps(mut c, col, k)
+                            } else {
+                                paint_icon_procs(mut c, col, k)
+                            }
+                        })
+                        if show_labels {
+                            let lbl_st = v.style(ui.Style { color: Option.Some(col), font: ui.Font { size_pt: 13.0 } })
+                            v.text("tab_lbl", titles[i].clone(), lbl_st)
+                        }
+                    }
+                    v.on_click(move Msg.Go { ix: i })
+                    if active {
+                        let ust = v.style(ui.Style { bg: Option.Some(heart_red) })
+                        let uw = if show_labels { tw - 20.0 } else { 20.0 }
+                        v.rect("ul", ui.Box { w: .Fixed(uw), h: .Fixed(2.0), style: ust })
+                    } else {
+                        let uw = if show_labels { tw - 20.0 } else { 20.0 }
+                        v.spacer("ul_sp", ui.Sizing.Fixed(uw), ui.Sizing.Fixed(2.0))
+                    }
+                }
+                i += 1
+            }
+        }
+        v.spacer("hdr_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+        if s.screen == 0 {
+            if compact {
+                txt(mut v, "hdr_info", "up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}   ${heartbyte.model.fmt1(s.interval_ms.to_f64() / 1000.0)} s", t.muted, 12.0)
+            } else {
+                let load = if s.snap.load.len() >= 3 {
+                    "${heartbyte.model.fmt1(s.snap.load[0])} ${heartbyte.model.fmt1(s.snap.load[1])} ${heartbyte.model.fmt1(s.snap.load[2])}"
+                } else {
+                    ""
+                }
+                let info = "${s.snap.host} · ${s.snap.kernel}   up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}   load ${load}   ${heartbyte.model.fmt1(s.interval_ms.to_f64() / 1000.0)} s"
+                v.text_box("hdr_info", info, ui.Sizing.Fixed(520.0), ui.Sizing.Fixed(20.0), v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { size_pt: 12.0, tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) }))
+            }
+        } else {
+            let gpu_lbl = match s.snap.gpu.clone() {
+                Option.Some(g) => "gpu ${heartbyte.model.pct_int_str(g.pct)}",
+                Option.None => "gpu n/a"
+            }
+            let mempct = if s.snap.mem.total > 0 {
+                s.snap.mem.used.to_f64() * 100.0 / s.snap.mem.total.to_f64()
+            } else {
+                0.0
+            }
+            if compact {
+                v.row("hdr_stats", ui.Box { w: .Fixed(180.0), gap: 6.0, align: ui.Align.Center }) { mut v =>
+                    cell(mut v, "hs_cpu", "cpu ${heartbyte.model.pct_int_str(s.snap.cpu.total_pct)}", 56.0, false, t.cpu, 12.0)
+                    cell(mut v, "hs_gpu", gpu_lbl.clone(), 56.0, false, t.gpu, 12.0)
+                    cell(mut v, "hs_mem", "mem ${heartbyte.model.pct_int_str(mempct)}", 56.0, false, t.memory, 12.0)
+                }
+            } else {
+                v.row("hdr_stats", ui.Box { gap: 14.0 }) { mut v =>
+                    txt(mut v, "hs_cpu", "cpu ${heartbyte.model.pct_int_str(s.snap.cpu.total_pct)}", t.cpu, 12.0)
+                    txt(mut v, "hs_gpu", gpu_lbl.clone(), t.gpu, 12.0)
+                    txt(mut v, "hs_mem", "mem ${heartbyte.model.pct_int_str(mempct)}", t.memory, 12.0)
+                    txt(mut v, "hs_up", "up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}", t.muted, 12.0)
+                }
+            }
+        }
+        let cur_name = if s.theme_ix < s.themes.len() { s.themes[s.theme_ix].name.clone() } else { "Theme" }
+        let pick_st = v.style(ui.Style {
+            bg: Option.Some(t.panel),
+            border: Option.Some(t.control_border),
+            border_w: 1.0,
+            radius: 6.0,
+            color: Option.Some(t.text),
+            pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(10.0, 6.0) }
+        })
+        v.button_styled("theme_pick", "${cur_name} ▾", pick_st, Msg.ToggleThemeMenu)
+    }
+}
+
+fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    if !s.theme_menu {
+        return
+    }
+    let n = s.themes.len()
+    let panel_h = 80.0 + n.to_f32() * 36.0
+    v.row("theme_anchor", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
+        v.spacer("theme_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+        let bg_st = v.style(ui.Style {
+            overlay: true,
+            blocks_input: true,
+            bg: Option.Some(t.panel),
+            border: Option.Some(t.line),
+            border_w: 1.0,
+            radius: 8.0
+        })
+        v.stack("theme_menu_stack", ui.Box { w: .Fixed(240.0), h: .Fixed(panel_h) }) { mut v =>
+            v.rect("theme_menu_bg", ui.Box { style: bg_st, w: .Fixed(240.0), h: .Fixed(panel_h) })
+            v.col("theme_menu", ui.Box { w: .Fixed(240.0), h: .Fixed(panel_h), pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
+                v.key(.Escape, ui.Mods {}, Msg.CloseTheme)
+                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { size_pt: 11.0 } })
+                v.text("theme_title", "Theme", title_st)
+                let i = 0u64
+                for th in s.themes {
+                    let marker = if i == s.theme_ix { "● " } else { "  " }
+                    let item_st = if i == s.theme_ix {
+                        v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.row_selected), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                    } else {
+                        v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                    }
+                    v.button_styled("theme_item_${i}", "${marker}${th.name}", item_st, Msg.SetTheme { ix: i })
+                    i += 1
+                }
+                let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                v.button_styled("theme_close", "Close", close_st, Msg.CloseTheme)
+            }
+        }
+    }
+}
+
+fn footer(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let hint = if s.screen == 1 {
+        "↑↓ select   enter show processes   del quit app   ? keys"
+    } else if s.screen == 2 {
+        "/ filter   t tree   ←→ sort column   F9 signal   F7/F8 nice   state: R running · S sleeping · I idle"
+    } else {
+        "1·2·3 switch view   +/- refresh rate   p pause   ? keys   q quit"
+    }
+    v.row("ftr", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        txt(mut v, "ftr_hint", hint, t.muted, 12.0)
+        if s.paused {
+            v.spacer("ftr_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+            txt(mut v, "ftr_paused", "PAUSED", t.temperature, 12.0)
+        }
+    }
+}
+
+fn core_cell(c: heartbyte.collect.Core, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, key: str) {
+    v.row(key, ui.Box { gap: 6.0 }) { mut v =>
+        txt(mut v, "cid", "C${c.id}", t.muted, 11.0)
+        bar_canvas(mut v, "cbar", 44.0, 9.0, c.pct / 100.0, t.cpu, t.track)
+        txt(mut v, "cpct", heartbyte.model.pct_int_str(c.pct), t.muted, 11.0)
+        match c.temp_c {
+            Option.Some(tc) => txt(mut v, "ctemp", "${tc.to_u64()}°C", t.temperature, 11.0),
+            Option.None => txt(mut v, "ctemp", "n/a", t.muted, 11.0)
+        }
+    }
+}
+
+fn cpu_charts(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, graph_w: f32) {
+    graph(mut v, "cpu_graph", graph_w, 116.0, s.cpu_hist.values(), 0.0, 100.0, t.cpu)
+    v.row("cpu_axis", ui.Box { gap: 8.0 }) { mut v =>
+        txt(mut v, "ax1", "60s ago", t.muted, 11.0)
+        v.spacer("ax_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+        txt(mut v, "ax2", "usage 0-100%", t.muted, 11.0)
+        v.spacer("ax_sp2", ui.Sizing.Fill, ui.Sizing.Hug)
+        txt(mut v, "ax3", "now", t.muted, 11.0)
+    }
+    v.row("temp_axis", ui.Box { gap: 8.0 }) { mut v =>
+        txt(mut v, "ta1", "package temperature", t.temperature, 11.0)
+        v.spacer("ta_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+        let lim = match s.snap.cpu.limit_c {
+            Option.Some(l) => "${l.to_u64()} °C",
+            Option.None => "n/a"
+        }
+        txt(mut v, "ta2", "60s peak ${maxf(s.temp_hist.values()).to_u64()} °C · limit ${lim}", t.muted, 11.0)
+    }
+    graph(mut v, "temp_graph", graph_w, 40.0, s.temp_hist.values(), 30.0, 80.0, t.temperature)
+}
+
+fn cores_grid(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let total = snap.cpu.cores.len()
+    let cols = 2u64
+    let rows = (total + cols - 1) / cols
+    let i = 0u64
+    for _ in 0..rows {
+        v.row("crow${i}", ui.Box { gap: 24.0 }) { mut v =>
+            let left = i * cols
+            if left < total {
+                core_cell(snap.cpu.cores[left].clone(), mut v, t, "cell_a")
+            }
+            let right = i * cols + 1
+            if right < total {
+                core_cell(snap.cpu.cores[right].clone(), mut v, t, "cell_b")
+            }
+        }
+        i += 1
+    }
+}
+
+fn gpu_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, w: f32) {
+    let ps2 = panel_style(mut v, t)
+    v.col("gpu_panel", ui.Box { w: .Fill, gap: 8.0, style: ps2 }) { mut v =>
+        match snap.gpu.clone() {
+            Option.Some(g) => {
+                v.row("gpu_head", ui.Box { gap: 12.0 }) { mut v =>
+                    txt(mut v, "gpu_lbl", "GPU", t.gpu, 13.0)
+                    txt(mut v, "gpu_pct", heartbyte.model.pct_int_str(g.pct), t.text, 28.0)
+                    txt(mut v, "gpu_name", g.name.clone(), t.muted, 13.0)
+                    v.spacer("gpu_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    let gt = match g.temp_c { Option.Some(x) => "${x.to_u64()} °C", Option.None => "n/a" }
+                    let gw = match g.power_w { Option.Some(x) => "${x.to_u64()} W", Option.None => "n/a" }
+                    let gf = match g.fan_pct { Option.Some(x) => "fan ${x.to_u64()}%", Option.None => "fan n/a" }
+                    txt(mut v, "gpu_stats", "${gt} · ${gw} · ${gf}", t.muted, 12.0)
+                }
+                graph(mut v, "gpu_graph", w, 88.0, s.gpu_hist.values(), 0.0, 100.0, t.gpu)
+                if g.vram_total > 0 {
+                    v.row("vram_row", ui.Box { gap: 8.0 }) { mut v =>
+                        txt(mut v, "vram_lbl", "VRAM", t.muted, 11.0)
+                        v.spacer("vram_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                        txt(mut v, "vram_val", "${heartbyte.model.fmt_bytes_long(g.vram_used)} / ${heartbyte.model.fmt_bytes_long(g.vram_total)}", t.muted, 11.0)
+                    }
+                    let vfrac = g.vram_used.to_f64() / g.vram_total.to_f64()
+                    bar_canvas(mut v, "vram_bar", w, 8.0, vfrac, t.gpu, t.track)
+                } else {
+                    txt(mut v, "vram_shared", "VRAM: shared system memory", t.muted, 11.0)
+                }
+            }
+            Option.None => {
+                txt(mut v, "gpu_na", "GPU n/a", t.muted, 14.0)
+            }
+        }
+    }
+}
+
+fn mem_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, w: f32) {
+    let ps3 = panel_style(mut v, t)
+    v.col("mem_panel", ui.Box { w: .Fill, gap: 8.0, style: ps3 }) { mut v =>
+        let mempct = if snap.mem.total > 0 { snap.mem.used.to_f64() * 100.0 / snap.mem.total.to_f64() } else { 0.0 }
+        v.row("mem_head", ui.Box { gap: 12.0 }) { mut v =>
+            txt(mut v, "mem_lbl", "Memory", t.memory, 13.0)
+            txt(mut v, "mem_pct", heartbyte.model.pct_int_str(mempct), t.text, 28.0)
+            txt(mut v, "mem_of", "${heartbyte.model.fmt_bytes_long(snap.mem.used)} of ${heartbyte.model.fmt_bytes_long(snap.mem.total)} used", t.muted, 12.0)
+        }
+        v.canvas_static("mem_bar", ui.Size { w, h: 18.0 }, |mut c: ui.canvas.Ctx| {
+            let bw = c.bounds.w
+            let bh = c.bounds.h
+            let tot = snap.mem.total.to_f64()
+            let fu = if tot > 0.0 { (snap.mem.used.to_f64() / tot * bw.to_f64()).to_f32() } else { 0.0 }
+            let fc = if tot > 0.0 { (snap.mem.cache.to_f64() / tot * bw.to_f64()).to_f32() } else { 0.0 }
+            let cache_ink = ui.Color.over_srgb(t.panel, t.memory, 0.55)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, 0.0), ui.canvas.Pt.new(bw, bh), t.track, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, bh), ui.canvas.Pt.new(0.0, bh), t.track, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu, bh), t.memory, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(fu, bh), ui.canvas.Pt.new(0.0, bh), t.memory, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu + fc, 0.0), ui.canvas.Pt.new(fu + fc, bh), cache_ink, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu + fc, bh), ui.canvas.Pt.new(fu, bh), cache_ink, 0u32)
+        })
+        v.row("mem_leg", ui.Box { gap: 24.0 }) { mut v =>
+            txt(mut v, "leg_used", "■ used ${heartbyte.model.fmt_bytes_long(snap.mem.used)}", t.memory, 12.0)
+            txt(mut v, "leg_cache", "■ cache ${heartbyte.model.fmt_bytes_long(snap.mem.cache)}", t.muted, 12.0)
+            txt(mut v, "leg_free", "□ free ${heartbyte.model.fmt_bytes_long(snap.mem.free)}", t.muted, 12.0)
+        }
+        v.row("swap_row", ui.Box { gap: 12.0 }) { mut v =>
+            txt(mut v, "swap_lbl", "swap", t.muted, 12.0)
+            v.spacer("swap_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+            txt(mut v, "swap_val", "${heartbyte.model.fmt_bytes_long(snap.mem.swap_used)} / ${heartbyte.model.fmt_bytes_long(snap.mem.swap_total)}", t.muted, 12.0)
+        }
+        let sfrac = if snap.mem.swap_total > 0 { snap.mem.swap_used.to_f64() / snap.mem.swap_total.to_f64() } else { 0.0 }
+        bar_canvas(mut v, "swap_bar", 120.0, 6.0, sfrac, t.memory, t.track)
+    }
+}
+
+fn disks_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let ps4 = panel_style(mut v, t)
+    v.col("disk_panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: ps4 }) { mut v =>
+        txt(mut v, "disk_title", "Disks", t.disk, 13.0)
+        v.row("disk_hdr", ui.Box { gap: 10.0, align: ui.Align.Center }) { mut v =>
+            cell_s(mut v, "dh_m", "mount", ui.Sizing.Fill, false, t.muted, 11.0)
+            cell(mut v, "dh_u", "used", 140.0, true, t.muted, 11.0)
+            cell(mut v, "dh_sz", "size", 70.0, true, t.muted, 11.0)
+            cell(mut v, "dh_r", "read/s", 60.0, true, t.muted, 11.0)
+            cell(mut v, "dh_w", "write/s", 60.0, true, t.muted, 11.0)
+        }
+        let i = 0u64
+        for m in snap.mounts {
+            v.row("drow${i}", ui.Box { gap: 10.0, align: ui.Align.Center }) { mut v =>
+                cell_s(mut v, "dm", heartbyte.model.truncate(m.path.clone(), 24), ui.Sizing.Fill, false, t.text, 12.0)
+                v.row("dused${i}", ui.Box { w: .Fixed(140.0), gap: 6.0, align: ui.Align.Center }) { mut v =>
+                    bar_canvas(mut v, "dbar", 90.0, 8.0, m.used_pct / 100.0, t.disk, t.track)
+                    cell(mut v, "du", heartbyte.model.pct_int_str(m.used_pct), 44.0, true, t.muted, 12.0)
+                }
+                cell(mut v, "dsz", heartbyte.model.fmt_bytes(m.total), 70.0, true, t.text, 12.0)
+                cell(mut v, "dr", heartbyte.model.fmt_bytes(m.read_bps), 60.0, true, t.text, 12.0)
+                cell(mut v, "dw", heartbyte.model.fmt_bytes(m.write_bps), 60.0, true, t.text, 12.0)
+            }
+            i += 1
+        }
+    }
+}
+
+fn top_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let ps5 = panel_style(mut v, t)
+    v.col("top_panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: ps5 }) { mut v =>
+        v.row("top_head", ui.Box { gap: 8.0 }) { mut v =>
+            txt(mut v, "top_title", "Top processes", t.text, 13.0)
+            v.spacer("top_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+            v.button("top_all", "All processes →", Msg.Go { ix: 2 })
+        }
+        v.row("top_hdr", ui.Box { gap: 12.0 }) { mut v =>
+            txt(mut v, "th_n", "name", t.muted, 11.0)
+            v.spacer("th_s1", ui.Sizing.Fill, ui.Sizing.Hug)
+            txt(mut v, "th_p", "pid", t.muted, 11.0)
+            txt(mut v, "th_c", "cpu%", t.muted, 11.0)
+            txt(mut v, "th_m", "mem", t.muted, 11.0)
+        }
+        let top = heartbyte.model.sorted_procs(snap.procs.clone(), 4, true)
+        let i = 0u64
+        for p in top {
+            if i >= 5 {
+                break
+            }
+            v.row("trow${i}", ui.Box { gap: 12.0 }) { mut v =>
+                txt(mut v, "tn", p.name.clone(), t.text, 12.0)
+                v.spacer("tsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                txt(mut v, "tp", "${p.pid}", t.muted, 12.0)
+                txt(mut v, "tc", heartbyte.model.pct_str(p.cpu_pct), t.text, 12.0)
+                txt(mut v, "tm", heartbyte.model.fmt_bytes(p.rss), t.text, 12.0)
+            }
+            i += 1
+        }
+    }
+}
+
+fn overview(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let snap = s.snap.clone()
+    let vw = v.width()
+    let narrow = vw < 1100.0
+    // Panel inner width: root pad 24 + panel pad 32 + border 2 + scroll gutter 24.
+    let inner_w = vw - 82.0
+    // Big screen: CPU chart and core grid split the panel 50/50; narrow stacks them.
+    let half_w = (inner_w - 16.0) / 2.0
+    let cores_w = if half_w > 200.0 { half_w } else { 200.0 }
+    let graph_w = if narrow { inner_w } else { cores_w }
+    let mid_w = if narrow { inner_w } else { (inner_w - 12.0) / 2.0 }
+    v.col("ov", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        // CPU panel
+        let ps = panel_style(mut v, t)
+        v.col("cpu_panel", ui.Box { gap: 8.0, style: ps }) { mut v =>
+            v.row("cpu_head", ui.Box { gap: 12.0 }) { mut v =>
+                txt(mut v, "cpu_lbl", "CPU", t.cpu, 13.0)
+                txt(mut v, "cpu_pct", heartbyte.model.pct_int_str(snap.cpu.total_pct), t.text, 28.0)
+                match snap.cpu.package_c {
+                    Option.Some(tc) => txt(mut v, "cpu_temp", "${tc.to_u64()} °C", t.temperature, 24.0),
+                    Option.None => txt(mut v, "cpu_temp", "n/a", t.muted, 24.0)
+                }
+                txt(mut v, "cpu_model", snap.cpu.model.clone(), t.muted, 13.0)
+                v.spacer("cpu_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                let freq = match snap.cpu.freq_ghz {
+                    Option.Some(f) => "${heartbyte.model.fmt1(f)} GHz",
+                    Option.None => "n/a"
+                }
+                let power = match snap.cpu.power_w {
+                    Option.Some(pw) => "${pw.to_u64()} W",
+                    Option.None => "n/a"
+                }
+                txt(mut v, "cpu_fp", "${freq} · ${power}", t.muted, 12.0)
+            }
+            if narrow {
+                v.col("cpu_body", ui.Box { gap: 12.0 }) { mut v =>
+                    cpu_charts(s.clone(), mut v, t, graph_w)
+                    cores_grid(snap.clone(), mut v, t)
+                }
+            } else {
+                v.row("cpu_body", ui.Box { gap: 16.0 }) { mut v =>
+                    v.col("cpu_left", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        cpu_charts(s.clone(), mut v, t, graph_w)
+                    }
+                    v.col("cores", ui.Box { w: .Fixed(cores_w), gap: 5.0 }) { mut v =>
+                        cores_grid(snap.clone(), mut v, t)
+                    }
+                }
+            }
+        }
+        // GPU + Memory
+        if narrow {
+            v.col("mid_row", ui.Box { gap: 12.0 }) { mut v =>
+                gpu_panel(s.clone(), snap.clone(), mut v, t, mid_w)
+                mem_panel(snap.clone(), mut v, t, mid_w)
+            }
+        } else {
+            v.row("mid_row", ui.Box { gap: 12.0 }) { mut v =>
+                gpu_panel(s.clone(), snap.clone(), mut v, t, mid_w)
+                mem_panel(snap.clone(), mut v, t, mid_w)
+            }
+        }
+        // Disks + Top processes
+        if narrow {
+            v.col("bot_row", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                disks_panel(snap.clone(), mut v, t)
+                top_panel(snap.clone(), mut v, t)
+            }
+        } else {
+            v.row("bot_row", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                disks_panel(snap.clone(), mut v, t)
+                top_panel(snap.clone(), mut v, t)
+            }
+        }
+    }
+}
+
+fn monogram(name: str) -> str {
+    let out = ""
+    let count = 0u64
+    for c: u32 in name.chars() {
+        if count < 2 {
+            if c < 128 {
+                std.text.push_char(mut out, std.text.Char(c))
+            }
+            count += 1
+        }
+    }
+    out
+}
+
+fn apps_rows(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool) {
+    let gap = if narrow { 8.0 } else { 10.0 }
+    let i = 0u64
+    for a in snap.apps.clone() {
+        let sel = s.sel_app == i
+        let row_st = if sel {
+            v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 8.0, pad: ui.Insets.xy(8.0, 4.0) })
+        } else {
+            v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 4.0) })
+        }
+        let accent_bg = if sel { t.cpu } else { ui.Color.clear() }
+        v.row("arow${i}", ui.Box { h: .Fixed(if narrow { 52.0 } else { 56.0 }), gap, style: row_st, align: ui.Align.Center }) { mut v =>
+            v.on_click(move Msg.SelectApp { ix: i })
+            let acc_st = v.style(ui.Style { bg: Option.Some(accent_bg), radius: 1.5 })
+            v.rect("accent", ui.Box { w: .Fixed(3.0), h: .Fixed(32.0), style: acc_st })
+            let mono_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0 })
+            v.col("amono_col", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: ui.Align.Center, justify: ui.Justify.Center, style: mono_st }) { mut v =>
+                let mt = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { size_pt: 12.0 }, text_align: Option.Some(ui.TextAlign.Center) })
+                v.text_box("amono", monogram(a.name.clone()), ui.Sizing.Fixed(32.0), ui.Sizing.Fixed(18.0), mt)
+            }
+            v.col("anames", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                let nm = heartbyte.model.truncate(a.name.clone(), if narrow { 22 } else { 26 })
+                let sub_raw = if a.windows.len() > 0 { a.windows[0].clone() } else { a.exe.clone() }
+                let sub = heartbyte.model.truncate(sub_raw, if narrow { 28 } else { 34 })
+                txt(mut v, "aname", nm, t.text, 13.0)
+                txt(mut v, "asub", sub, t.muted, 11.0)
+            }
+            cell(mut v, "aprocs", "${a.pids.len()}", if narrow { 36.0 } else { 50.0 }, true, t.text, 13.0)
+            cell(mut v, "acpu", heartbyte.model.pct_str(a.cpu_pct), if narrow { 52.0 } else { 60.0 }, true, t.text, 13.0)
+            if narrow {
+                cell(mut v, "amem", heartbyte.model.fmt_bytes_long(a.rss), 76.0, true, t.text, 13.0)
+            } else {
+                let memfrac = if snap.mem.total > 0 { a.rss.to_f64() / snap.mem.total.to_f64() * 8.0 } else { 0.0 }
+                let clamped = if memfrac > 1.0 { 1.0 } else { memfrac }
+                v.row("amem_row", ui.Box { w: .Fixed(232.0), gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    bar_canvas(mut v, "abar", 140.0, 8.0, clamped, t.memory, t.track)
+                    cell(mut v, "amem", heartbyte.model.fmt_bytes_long(a.rss), 84.0, true, t.text, 13.0)
+                }
+                cell(mut v, "aup", heartbyte.model.fmt_uptime(a.uptime_s), 60.0, true, t.muted, 12.0)
+            }
+        }
+        i += 1
+    }
+}
+
+fn apps_list_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool) {
+    let ps = panel_style(mut v, t)
+    let h: ui.Sizing = if narrow { .Hug } else { .Fill }
+    let gap = if narrow { 8.0 } else { 10.0 }
+    v.col("apps_list", ui.Box { w: .Fill, h, gap: 8.0, style: ps }) { mut v =>
+        v.row("apps_title_row", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
+            txt(mut v, "apps_title", "Running applications", t.text, 14.0)
+            v.spacer("apps_tsp", ui.Sizing.Fill, ui.Sizing.Hug)
+            let badge_st = v.style(ui.Style {
+                bg: Option.Some(t.track),
+                radius: 10.0,
+                color: Option.Some(t.muted),
+                font: ui.Font { size_pt: 11.0 },
+                text_align: Option.Some(ui.TextAlign.Center)
+            })
+            v.text_box("apps_count", "${snap.apps.len()} open", ui.Sizing.Fixed(72.0), ui.Sizing.Fixed(20.0), badge_st)
+        }
+        v.row("apps_hdr", ui.Box { gap, pad: ui.Insets.xy(8.0, 4.0), align: ui.Align.Center }) { mut v =>
+            v.spacer("ah_pre", ui.Sizing.Fixed(if narrow { 43.0 } else { 45.0 }), ui.Sizing.Hug)
+            cell_s(mut v, "ah_name", "application", ui.Sizing.Fill, false, t.muted, 11.0)
+            cell(mut v, "ah_p", "procs", if narrow { 36.0 } else { 50.0 }, true, t.muted, 11.0)
+            cell(mut v, "ah_c", "cpu%", if narrow { 52.0 } else { 60.0 }, true, t.muted, 11.0)
+            if narrow {
+                cell(mut v, "ah_m", "mem", 76.0, true, t.muted, 11.0)
+            } else {
+                cell(mut v, "ah_m", "memory", 232.0, true, t.muted, 11.0)
+                cell(mut v, "ah_u", "uptime", 60.0, true, t.muted, 11.0)
+            }
+        }
+        if snap.apps.len() == 0 {
+            v.col("apps_empty", ui.Box { w: .Fill, h: .Fixed(80.0), align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+                txt(mut v, "apps_empty_txt", "No applications in app scopes", t.muted, 13.0)
+            }
+        } else if narrow {
+            apps_rows(s.clone(), snap.clone(), mut v, t, true)
+        } else {
+            v.scroll("apps_list_scroll", ui.Box { h: .Fill }) { mut v =>
+                v.col("apps_list_rows", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                    apps_rows(s.clone(), snap.clone(), mut v, t, false)
+                }
+            }
+        }
+    }
+}
+
+fn apps_detail_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool) {
+    if snap.apps.len() == 0 {
+        return
+    }
+    let sel_ix = if s.sel_app < snap.apps.len() { s.sel_app } else { 0 }
+    let a = snap.apps[sel_ix].clone()
+    let ps2 = panel_style(mut v, t)
+    let h: ui.Sizing = if narrow { .Hug } else { .Fill }
+    let w: ui.Sizing = if narrow { .Fill } else { .Fixed(320.0) }
+    v.col("app_detail", ui.Box { w, h, gap: 10.0, style: ps2 }) { mut v =>
+        txt(mut v, "ad_name", heartbyte.model.truncate(a.name.clone(), 28), t.text, 20.0)
+        txt(mut v, "ad_exe", heartbyte.model.truncate(a.exe.clone(), 44), t.muted, 12.0)
+        v.row("ad_stats", ui.Box { gap: 10.0 }) { mut v =>
+            let card_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0, pad: ui.Insets.all(10.0) })
+            v.col("ad_s1", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                txt(mut v, "l1", "cpu", t.muted, 11.0)
+                txt(mut v, "v1", heartbyte.model.pct_str(a.cpu_pct), t.text, 18.0)
+            }
+            v.col("ad_s2", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                txt(mut v, "l2", "memory", t.muted, 11.0)
+                txt(mut v, "v2", heartbyte.model.fmt_bytes_long(a.rss), t.text, 18.0)
+            }
+            v.col("ad_s3", ui.Box { w: .Fill, gap: 2.0, style: card_st }) { mut v =>
+                txt(mut v, "l3", "main pid", t.muted, 11.0)
+                txt(mut v, "v3", "${a.main_pid}", t.text, 18.0)
+            }
+        }
+        if a.windows.len() > 0 {
+            txt(mut v, "ad_win_h", "Windows", t.muted, 12.0)
+            let wi = 0u64
+            for wtitle in a.windows.clone() {
+                let wst = v.style(ui.Style { bg: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                v.col("ad_win_row${wi}", ui.Box { w: .Fill, h: .Hug, style: wst }) { mut v =>
+                    txt(mut v, "ad_win", heartbyte.model.truncate(wtitle.clone(), 40), t.text, 12.0)
+                }
+                wi += 1
+            }
+        }
+        if narrow {
+            v.spacer("ad_sp", ui.Sizing.Fill, ui.Sizing.Fixed(4.0))
+        } else {
+            v.spacer("ad_sp", ui.Sizing.Fill, ui.Sizing.Fill)
+        }
+        if s.confirm_pid == a.main_pid {
+            let cbg = ui.Color.over_srgb(t.panel, t.danger, 0.12)
+            let cst = v.style(ui.Style { bg: Option.Some(cbg), radius: 8.0, pad: ui.Insets.all(10.0) })
+            v.col("ad_confirm_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: cst }) { mut v =>
+                if s.error_msg.len() > 0 {
+                    txt(mut v, "ad_error", s.error_msg.clone(), t.danger, 12.0)
+                }
+                txt(mut v, "ad_confirm", "Quit ${a.name.clone()}? Sends SIGTERM to ${a.pids.len()} process(es).", t.text, 12.0)
+                v.row("ad_conf_row", ui.Box { gap: 8.0 }) { mut v =>
+                    let cbtn = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0) })
+                    v.button_styled("ad_confirm_btn", "Confirm quit", cbtn, Msg.ConfirmSignal)
+                    let xbtn = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0) })
+                    v.button_styled("ad_cancel_btn", "Cancel", xbtn, Msg.Cancel)
+                }
+            }
+        }
+        let show_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0) })
+        v.button_styled("ad_show", "Show in processes", show_st, Msg.ShowAppInProcs { ix: sel_ix })
+        let danger_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0) })
+        v.button_styled("ad_quit", "Quit application…", danger_st, Msg.AskSignal { pid: a.main_pid, sig: 15 })
+    }
+}
+
+fn applications(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let snap = s.snap.clone()
+    let vw = v.width()
+    let narrow = vw < 1100.0
+    if narrow {
+        v.scroll("apps_scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("apps_stack", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                apps_list_panel(s.clone(), snap.clone(), mut v, t.clone(), true)
+                apps_detail_panel(s.clone(), snap.clone(), mut v, t, true)
+            }
+        }
+    } else {
+        v.row("apps_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            apps_list_panel(s.clone(), snap.clone(), mut v, t.clone(), false)
+            apps_detail_panel(s.clone(), snap.clone(), mut v, t, false)
+        }
+    }
+}
+
+fn display_procs(s: State) -> Vec<heartbyte.collect.Proc> {
+    let filtered = heartbyte.model.filter_procs(s.snap.procs.clone(), s.query.clone(), s.scope, s.username.clone())
+    let sorted = heartbyte.model.sorted_procs(move filtered, s.sort_col, s.sort_desc)
+    if s.tree {
+        heartbyte.model.tree_order(sorted)
+    } else {
+        sorted
+    }
+}
+
+fn find_proc(procs: Vec<heartbyte.collect.Proc>, pid: i64) -> Option<heartbyte.collect.Proc> {
+    for p in procs {
+        if p.pid == pid {
+            return Option.Some(p.clone())
+        }
+    }
+    Option.None
+}
+
+fn state_word(state: str) -> str {
+    if state == "R" {
+        "running"
+    } else if state == "S" {
+        "sleeping"
+    } else if state == "I" {
+        "idle"
+    } else {
+        state.clone()
+    }
+}
+
+fn cell_s(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, right: bool, color: ui.Color, size: f32) {
+    let al = if right { ui.TextAlign.Right } else { ui.TextAlign.Left }
+    let st = v.style(ui.Style {
+        color: Option.Some(color),
+        font: ui.Font { size_pt: size, tabular_digits: true },
+        text_align: Option.Some(al)
+    })
+    v.text_box(key, text, w, ui.Sizing.Fixed(20.0), st)
+}
+
+fn cell(mut v: ui.View<Msg>, key: str, text: str, w: f32, right: bool, color: ui.Color, size: f32) {
+    cell_s(mut v, key, text, ui.Sizing.Fixed(w), right, color, size)
+}
+
+fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, color: ui.Color, move msg: Msg) {
+    let al = if right { ui.TextAlign.Right } else { ui.TextAlign.Left }
+    let st = v.style(ui.Style {
+        color: Option.Some(color),
+        font: ui.Font { size_pt: 11.0, tabular_digits: true },
+        text_align: Option.Some(al)
+    })
+    v.col(key, ui.Box { w: .Fixed(w), gap: 0.0 }) { mut v =>
+        v.text_box("lbl", label, ui.Sizing.Fixed(w), ui.Sizing.Fixed(18.0), st)
+        v.on_click(move msg)
+    }
+}
+
+fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    let snap = s.snap.clone()
+    let display = display_procs(s)
+    let pvw = v.width()
+    let narrow = pvw < 1100.0
+    let detail_w = if narrow { 240.0 } else { 280.0 }
+    let fixed_w = if narrow { 52.0 + 190.0 + 60.0 + 64.0 + 4.0 * 8.0 } else { 52.0 + 190.0 + 64.0 + 20.0 + 60.0 + 64.0 + 32.0 + 7.0 * 8.0 }
+    let cmd_px = if pvw - 24.0 - 32.0 - detail_w - 12.0 - 40.0 - fixed_w > 60.0 { pvw - 24.0 - 32.0 - detail_w - 12.0 - 40.0 - fixed_w } else { 60.0 }
+    let cmd_chars = (cmd_px / 7.2).to_u64()
+    v.col("procs_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("toolbar", ui.Box { h: .Fixed(44.0), gap: 10.0 }) { mut v =>
+            let fst = v.style(ui.Style {
+                bg: Option.Some(t.panel),
+                border: Option.Some(t.control_border),
+                border_w: 1.0,
+                radius: 8.0,
+                color: Option.Some(t.text),
+                font: ui.Font { size_pt: 13.0 },
+                pad: ui.Insets.xy(10.0, 6.0)
+            })
+            v.field("filter", "/ filter by name, user, pid, command", s.query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: fst }) { move ft => Msg.Query { text: ft } }
+            let chip_names: Vec<str> = ["All", "My processes", "Running"]
+            let ci = 0u64
+            for _ in 0..3 {
+                let active = s.scope == ci
+                let cst = if active {
+                    v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                } else {
+                    v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                }
+                v.button_styled("chip_${ci}", chip_names[ci].clone(), cst, Msg.Scope { ix: ci })
+                ci += 1
+            }
+            let tst = if s.tree {
+                v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+            } else {
+                v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+            }
+            v.button_styled("tree_btn", "Tree view", tst, Msg.ToggleTree)
+            txt(mut v, "shown", "${display.len()} shown", t.muted, 12.0)
+        }
+        v.row("procs_body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            let ps = panel_style(mut v, t)
+            v.col("table_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: ps }) { mut v =>
+                v.scroll("table_scroll", ui.Box { h: .Fill }) { mut v =>
+                    v.col("table", ui.Box { gap: 2.0 }) { mut v =>
+                        v.row("thead", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 6.0), align: ui.Align.Center }) { mut v =>
+                            head_cell(mut v, "h_pid", "pid", 52.0, true, t.muted, Msg.Sort { col: 0 })
+                            head_cell(mut v, "h_name", "name", 190.0, false, t.muted, Msg.Sort { col: 1 })
+                            if !narrow {
+                                head_cell(mut v, "h_user", "user", 64.0, false, t.muted, Msg.Sort { col: 2 })
+                                head_cell(mut v, "h_state", "s", 20.0, false, t.muted, Msg.Sort { col: 3 })
+                            }
+                            let cpu_lbl = if s.sort_col == 4 && s.sort_desc { "cpu% ↓" } else if s.sort_col == 4 { "cpu% ↑" } else { "cpu%" }
+                            head_cell(mut v, "h_cpu", cpu_lbl, 60.0, true, t.muted, Msg.Sort { col: 4 })
+                            head_cell(mut v, "h_mem", "mem", 64.0, true, t.muted, Msg.Sort { col: 5 })
+                            if !narrow {
+                                head_cell(mut v, "h_thr", "thr", 32.0, true, t.muted, Msg.Sort { col: 6 })
+                            }
+                            v.button("h_cmd", "command", Msg.Sort { col: 7 })
+                        }
+                        let i = 0u64
+                        for p in display.clone() {
+                            let sel = s.sel_pid == p.pid
+                            let row_st = if sel {
+                                v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
+                            } else {
+                                v.style(ui.Style { radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
+                            }
+                            let indent = if s.tree {
+                                let d = heartbyte.model.depth_of(p.clone(), snap.procs.clone())
+                                let dots = ""
+                                let k = 0u64
+                                for _ in 0..d {
+                                    dots.push("  ")
+                                    k += 1
+                                }
+                                if d > 0 {
+                                    dots.push("└ ")
+                                }
+                                let _ = k
+                                dots
+                            } else {
+                                ""
+                            }
+                            let cpu_bg = ui.Color.over_srgb(t.panel, t.cpu, (p.cpu_pct / 100.0 * 0.28).to_f32())
+                            let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { size_pt: 12.0, tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
+                            v.row("prow${i}", ui.Box { h: .Fixed(28.0), gap: 8.0, style: row_st, align: ui.Align.Center }) { mut v =>
+                                v.on_click(move Msg.SelectPid { pid: p.pid })
+                                cell(mut v, "ppid", "${p.pid}", 52.0, true, t.muted, 12.0)
+                                cell(mut v, "pname", "${indent}${heartbyte.model.truncate(p.name.clone(), 22)}", 190.0, false, t.text, 12.0)
+                                if !narrow {
+                                    cell(mut v, "puser", heartbyte.model.truncate(p.user.clone(), 9), 64.0, false, t.text, 12.0)
+                                    cell(mut v, "pstate", p.state.clone(), 20.0, false, t.text, 12.0)
+                                }
+                                v.text_box("pcpu", heartbyte.model.pct_str(p.cpu_pct), ui.Sizing.Fixed(60.0), ui.Sizing.Fixed(20.0), cpu_st)
+                                cell(mut v, "pmem", heartbyte.model.fmt_bytes(p.rss), 64.0, true, t.text, 12.0)
+                                if !narrow {
+                                    cell(mut v, "pthr", "${p.threads}", 32.0, true, t.text, 12.0)
+                                }
+                                cell(mut v, "pcmd", heartbyte.model.truncate(p.cmd.clone(), cmd_chars), cmd_px, false, t.muted, 12.0)
+                            }
+                            i += 1
+                        }
+                        if display.len() == 0 {
+                            txt(mut v, "empty", "No process matches. Clear the filter to see all.", t.muted, 13.0)
+                        }
+                    }
+                }
+            }
+            let selected_p = match find_proc(snap.procs.clone(), s.sel_pid) {
+                Option.Some(found) => found,
+                Option.None => {
+                    if snap.procs.len() > 0 {
+                        snap.procs[0].clone()
+                    } else {
+                        heartbyte.collect.Proc { pid: 0, ppid: 0, start_time: 0, name: "", user: "", state: "", cpu_pct: 0.0, rss: 0, threads: 0, cmd: "" }
+                    }
+                }
+            }
+            if snap.procs.len() > 0 {
+                let p = selected_p
+                let ps2 = panel_style(mut v, t)
+                v.col("proc_detail", ui.Box { w: .Fixed(detail_w), h: .Fill, gap: 10.0, style: ps2 }) { mut v =>
+                    txt(mut v, "pd_name", p.name.clone(), t.text, 16.0)
+                    txt(mut v, "pd_ids", "pid ${p.pid} · ppid ${p.ppid}", t.muted, 12.0)
+                    let cmd_st = v.style(ui.Style { bg: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.all(8.0) })
+                    let _u2 = cmd_st
+                    txt(mut v, "pd_cmd", p.cmd.clone(), t.text, 12.0)
+                    v.row("pd_stats1", ui.Box { gap: 24.0 }) { mut v =>
+                        v.col("pd_s1", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "l1", "cpu", t.muted, 11.0)
+                            txt(mut v, "v1", heartbyte.model.pct_str(p.cpu_pct), t.text, 18.0)
+                        }
+                        v.col("pd_s2", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "l2", "resident memory", t.muted, 11.0)
+                            txt(mut v, "v2", heartbyte.model.fmt_bytes_long(p.rss), t.text, 18.0)
+                        }
+                    }
+                    v.row("pd_stats2", ui.Box { gap: 24.0 }) { mut v =>
+                        v.col("pd_s3", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "l3", "state", t.muted, 11.0)
+                            txt(mut v, "v3", state_word(p.state.clone()), t.text, 18.0)
+                        }
+                        v.col("pd_s4", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "l4", "threads", t.muted, 11.0)
+                            txt(mut v, "v4", "${p.threads}", t.text, 18.0)
+                        }
+                    }
+                    v.spacer("pd_sp", ui.Sizing.Fill, ui.Sizing.Fill)
+                    if s.error_msg.len() > 0 {
+                        txt(mut v, "pd_error", s.error_msg.clone(), t.danger, 12.0)
+                    }
+                    if s.confirm_pid == p.pid {
+                        txt(mut v, "pd_confirm", "Confirm signal ${s.confirm_sig} to pid ${p.pid}?", t.danger, 12.0)
+                        v.row("pd_conf_row", ui.Box { gap: 8.0 }) { mut v =>
+                            v.button("pd_confirm_btn", "Confirm", Msg.ConfirmSignal)
+                            v.button("pd_cancel_btn", "Cancel", Msg.Cancel)
+                        }
+                    }
+                    let term_st = v.style(ui.Style { border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+                    v.button_styled("pd_term", "Terminate (SIGTERM)", term_st, Msg.AskSignal { pid: p.pid, sig: 15 })
+                    let kill_st = v.style(ui.Style { border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+                    v.button_styled("pd_kill", "Kill (SIGKILL)", kill_st, Msg.AskSignal { pid: p.pid, sig: 9 })
+                }
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = cur_theme(s)
+    let root_st = v.style(ui.Style { bg: Option.Some(t.bg), pad: ui.Insets.all(12.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.Go { ix: 0 })
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.Go { ix: 1 })
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.Go { ix: 2 })
+        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.TogglePause)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Faster)
+        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Slower)
+        header(s.clone(), mut v, t.clone())
+        theme_menu_popover(s.clone(), mut v, t.clone())
+        v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
+        if s.screen == 1 {
+            applications(s.clone(), mut v, t.clone())
+        } else if s.screen == 2 {
+            processes(s.clone(), mut v, t.clone())
+        } else {
+            v.scroll("ov_scroll", ui.Box { h: .Fill }) { mut v =>
+                overview(s.clone(), mut v, t.clone())
+            }
+        }
+        v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
+        footer(s.clone(), mut v, t.clone())
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Tick => {}
+        Msg.Go { ix } => s.screen = ix
+        Msg.TogglePause => {
+            s.paused = !s.paused
+        }
+        Msg.Faster => {
+            s.interval_ms = s.interval_ms - 250
+            if s.interval_ms < 250 {
+                s.interval_ms = 250
+            }
+        }
+        Msg.Slower => {
+            s.interval_ms = s.interval_ms + 250
+            if s.interval_ms > 10000 {
+                s.interval_ms = 10000
+            }
+        }
+        Msg.Query { text } => s.query = text
+        Msg.Scope { ix } => s.scope = ix
+        Msg.ToggleTree => s.tree = !s.tree
+        Msg.Sort { col } => {
+            if s.sort_col == col {
+                s.sort_desc = !s.sort_desc
+            } else {
+                s.sort_col = col
+                s.sort_desc = col != 1
+            }
+        }
+        Msg.SetTheme { ix } => {
+            if ix < s.themes.len() {
+                s.theme_ix = ix
+            }
+            s.theme_menu = false
+        }
+        Msg.ToggleThemeMenu => s.theme_menu = !s.theme_menu
+        Msg.CloseTheme => s.theme_menu = false
+        Msg.SelectPid { pid } => s.sel_pid = pid
+        Msg.SelectApp { ix } => s.sel_app = ix
+        Msg.ShowAppInProcs { ix } => {
+            if ix < s.snap.apps.len() {
+                let pid = s.snap.apps[ix].main_pid
+                s.sel_pid = pid
+                s.query = "${pid}"
+                s.screen = 2
+            }
+        }
+        Msg.AskSignal { pid, sig } => {
+            s.confirm_pid = pid
+            s.confirm_sig = sig
+            s.error_msg = ""
+        }
+        Msg.ConfirmSignal => s.confirm_pid = 0
+        Msg.Cancel => {
+            s.confirm_pid = 0
+            s.confirm_app_pids = []
+            s.confirm_app_starts = []
+            s.error_msg = ""
+        }
+        Msg.Quit => cmds.quit()
+    }
+}
+
+fn confirm_signal(mut s: State, pid: i64, sig: i64, expected_start: u64) -> Option<str> needs { std.sys.Host, heartbyte.collect.ProcKill } {
+    if s.confirm_app_pids.len() > 0 {
+        let i = 0u64
+        for _ in 0..s.confirm_app_pids.len() {
+            let target = s.confirm_app_pids[i]
+            let start = s.confirm_app_starts[i]
+            let res = heartbyte.collect.guarded_kill(target, sig, start)
+            match res {
+                Option.Some(err) => {
+                    // keep going for other pids; report the first problem
+                    s.error_msg = err
+                }
+                Option.None => {}
+            }
+            i += 1
+        }
+        s.confirm_app_pids = []
+        s.confirm_app_starts = []
+        if s.error_msg.len() > 0 {
+            return Option.Some(s.error_msg.clone())
+        }
+        return Option.None
+    }
+    let _ = s
+    heartbyte.collect.guarded_kill(pid, sig, expected_start)
+}
+
+fn env_or(key: str, fb: str) -> str needs { std.sys.Env } {
+    try { std.os.env(key)? } catch { std.NotFound { .. } => fb }
+}
+
+fn config_dir() -> str needs { std.sys.Env } {
+    let base = env_or("XDG_CONFIG_HOME", "")
+    if base.len() > 0 {
+        std.path.join(base, "heartbyte")
+    } else {
+        let home = env_or("HOME", "")
+        if home.len() > 0 {
+            std.path.join(std.path.join(home, ".config"), "heartbyte")
+        } else {
+            ".config/heartbyte"
+        }
+    }
+}
+
+fn save_theme(name: str) needs { std.sys.Host, std.sys.Env } fails { std.sys.IoError } {
+    let dir = config_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "theme.txt"), name)?
+}
+
+fn load_theme_name() -> Option<str> needs { std.sys.Host, std.sys.Env } {
+    let path = std.path.join(config_dir(), "theme.txt")
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
+    }
+}
+
+fn collect_and_update(mut s: State) needs { std.sys.Host, std.mem.Arena, heartbyte.collect.FsStat } {
+    let cpu_res: Option<(heartbyte.collect.Cpu, heartbyte.collect.CpuSample)> = try {
+        let got = heartbyte.collect.collect_cpu(Option.Some(s.snap.cpu.clone()), s.cpu_prev)?
+        Option.Some(got)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
+    }
+    match cpu_res {
+        Option.Some(pair) => {
+            let (cpu, sample) = pair
+            let pct = cpu.total_pct
+            s.snap.cpu = cpu
+            s.cpu_prev = Option.Some(sample)
+            s.cpu_hist.push(pct)
+        }
+        Option.None => {}
+    }
+    let mem_res: Option<heartbyte.collect.Mem> = try {
+        let got = heartbyte.collect.collect_mem()?
+        Option.Some(got)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
+    }
+    match mem_res {
+        Option.Some(m) => s.snap.mem = m,
+        Option.None => {}
+    }
+    let cur_total = match s.cpu_prev.clone() {
+        Option.Some(sample) => sample.total.total_all(),
+        Option.None => 0
+    }
+    let d_total = if cur_total > s.prev_jiffies_total { cur_total - s.prev_jiffies_total } else { 0 }
+    s.prev_jiffies_total = cur_total
+    let procs_res: Option<(Vec<heartbyte.collect.Proc>, Vec<heartbyte.collect.ProcTick>)> = try {
+        let got = heartbyte.collect.collect_procs(s.prev_ticks.clone(), d_total)?
+        Option.Some(got)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
+    }
+    match procs_res {
+        Option.Some(pair) => {
+            let (procs, ticks) = pair
+            s.snap.procs = procs
+            s.prev_ticks = ticks
+        }
+        Option.None => {}
+    }
+    if s.username.len() == 0 {
+        s.username = heartbyte.collect.own_user()
+    }
+    if s.boot_time == 0 {
+        s.boot_time = heartbyte.collect.read_boot_time()
+    }
+    s.snap.host = heartbyte.collect.read_trim_ident("/proc/sys/kernel/hostname")
+    s.snap.kernel = "Linux ${heartbyte.collect.read_trim_ident("/proc/sys/kernel/osrelease")}"
+    let loads = heartbyte.collect.collect_loadavg()
+    if loads.len() >= 3 {
+        s.snap.load = loads
+    }
+    let now_s_i = std.time.wall_ns() / 1000000000
+    let now_s = if now_s_i > 0 { now_s_i.to_u64() } else { 0 }
+    s.snap.boot_time = s.boot_time
+    if s.boot_time > 0 && now_s > s.boot_time {
+        s.snap.uptime_s = now_s - s.boot_time
+    }
+    s.snap.apps = heartbyte.collect.collect_apps(s.snap.procs.clone(), s.desktops.clone(), now_s, s.boot_time)
+    let now_ms = std.time.wall_ns() / 1000000
+    let dt_ms = if s.prev_ms > 0 && now_ms > s.prev_ms { now_ms - s.prev_ms } else { 0 }
+    s.prev_ms = now_ms
+    let mount_res = heartbyte.collect.collect_mounts(s.prev_disks.clone(), dt_ms)
+    s.snap.mounts = mount_res.0
+    s.prev_disks = mount_res.1
+    let th = heartbyte.collect.collect_thermal()
+    match th.package_c {
+        Option.Some(t) => {
+            s.snap.cpu.package_c = Option.Some(t)
+            s.temp_hist.push(t)
+        }
+        Option.None => {}
+    }
+    match th.limit_c {
+        Option.Some(l) => s.snap.cpu.limit_c = Option.Some(l),
+        Option.None => {}
+    }
+    if th.core_temps.len() > 0 {
+        let ri = 0u64
+        for _ in 0..s.snap.cpu.cores.len() {
+            if ri < th.core_temps.len() {
+                s.snap.cpu.cores[ri].temp_c = th.core_temps[ri]
+            }
+            ri += 1
+        }
+    }
+    let gpu_res = heartbyte.collect.collect_gpu(s.gpu_rc6, dt_ms)
+    s.gpu_rc6 = gpu_res.1
+    match gpu_res.0 {
+        Option.Some(g) => {
+            let gpct = g.pct
+            s.snap.gpu = Option.Some(g)
+            s.gpu_hist.push(gpct)
+        }
+        Option.None => {
+            s.snap.gpu = Option.None
+        }
+    }
+}
+
+fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, heartbyte.collect.ProcKill, std.mem.Arena, heartbyte.collect.FsStat } {
+    match move m {
+        Msg.Tick => {
+            collect_and_update(mut s)
+            on(mut s, Msg.Tick, mut cmds)
+        }
+        Msg.AskSignal { pid, sig } => {
+            let expected = match heartbyte.collect.read_start_time(pid) {
+                Option.Some(st) => st,
+                Option.None => 0
+            }
+            s.confirm_start = expected
+            s.confirm_app_pids = []
+            s.confirm_app_starts = []
+            let a = 0u64
+            for _ in 0..s.snap.apps.len() {
+                if s.snap.apps[a].main_pid == pid {
+                    for ap in s.snap.apps[a].pids.clone() {
+                        s.confirm_app_pids.push(ap)
+                        let st = match heartbyte.collect.read_start_time(ap) {
+                            Option.Some(v) => v,
+                            Option.None => 0
+                        }
+                        s.confirm_app_starts.push(st)
+                    }
+                }
+                a += 1
+            }
+            on(mut s, Msg.AskSignal { pid, sig }, mut cmds)
+        }
+        Msg.ConfirmSignal => {
+            if s.confirm_pid != 0 {
+                let target = s.confirm_pid
+                let sig = s.confirm_sig
+                let expected = s.confirm_start
+                match confirm_signal(mut s, target, sig, expected) {
+                    Option.Some(err) => s.error_msg = err,
+                    Option.None => {}
+                }
+            }
+            on(mut s, Msg.ConfirmSignal, mut cmds)
+        }
+        other => on(mut s, move other, mut cmds)
+    }
+    if s.theme_ix < s.themes.len() {
+        let current = s.themes[s.theme_ix].name.clone()
+        if current != s.config_theme {
+            let saved_ok = try {
+                save_theme(current)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if saved_ok is true {
+                s.config_theme = current
+            }
+        }
+    }
+}
+
+test "on switches screen, theme, pause and signal confirm" {
+    let s = State {
+        snap: heartbyte.collect.fake_snapshot(),
+        themes: heartbyte.theme.builtins(),
+        cpu_hist: heartbyte.model.History.new(60),
+        temp_hist: heartbyte.model.History.new(60),
+        gpu_hist: heartbyte.model.History.new(60)
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Go { ix: 2 }, mut cmds)
+    assert s.screen == 2
+    on(mut s, Msg.SetTheme { ix: 1 }, mut cmds)
+    assert s.theme_ix == 1
+    on(mut s, Msg.TogglePause, mut cmds)
+    assert s.paused
+    on(mut s, Msg.AskSignal { pid: 5312, sig: 15 }, mut cmds)
+    assert s.confirm_pid == 5312
+    on(mut s, Msg.Cancel, mut cmds)
+    assert s.confirm_pid == 0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { ui.WindowHost, std.sys.Host, heartbyte.collect.ProcKill, std.mem.Arena, heartbyte.collect.FsStat } {
+        let fb = heartbyte.theme.heartbyte_dark()
+        let themes = heartbyte.theme.builtins()
+        let (user_themes, theme_errors) = heartbyte.theme.load_user_dir(std.path.join(config_dir(), "themes"), fb)
+        for t in move user_themes {
+            themes.push(move t)
+        }
+        for e in theme_errors {
+            std.sys.Stdio.write_out("heartbyte: ${e}\n")?
+        }
+        if themes.len() == 0 {
+            themes.push(fb.clone())
+        }
+        let saved = match load_theme_name() {
+            Option.Some(t) => t,
+            Option.None => ""
+        }
+        let fake = heartbyte.collect.fake_snapshot()
+        let cpu_hist = heartbyte.model.History.new(60)
+        for x in fake.cpu_hist.clone() {
+            cpu_hist.push(x)
+        }
+        let temp_hist = heartbyte.model.History.new(60)
+        for x in fake.temp_hist.clone() {
+            temp_hist.push(x)
+        }
+        let gpu_hist = heartbyte.model.History.new(60)
+        for x in fake.gpu_hist.clone() {
+            gpu_hist.push(x)
+        }
+        let desktops = heartbyte.collect.load_desktops()
+        let state = State {
+            snap: fake,
+            desktops,
+            boot_time: heartbyte.collect.read_boot_time(),
+            themes,
+            theme_ix: 0,
+            config_theme: saved.clone(),
+            cpu_hist,
+            temp_hist,
+            gpu_hist
+        }
+        let init = state
+        let i = 0u64
+        for th in init.themes {
+            if th.name == saved {
+                init.theme_ix = i
+            }
+            i += 1
+        }
+        collect_and_update(mut init)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let running = r.next(
+            mut init,
+            |s, mut sh| {
+                sh.window(ui.app.MAIN, "heartbyte", 1280.0, 820.0)
+                if !s.paused {
+                    sh.every("tick", std.time.millis(s.interval_ms), Msg.Tick)
+                }
+            },
+            |_w, s, mut v| { draw(s, mut v) },
+            |mut s, move m, mut cmds| { app_update(mut s, move m, mut cmds) },
+        )
+        if r.has_open_error(ui.app.MAIN) {
+            return 2u8
+        }
+        let alive = running
+        while alive {
+            alive = r.next(
+                mut init,
+                |s, mut sh| {
+                    sh.window(ui.app.MAIN, "heartbyte", 1280.0, 820.0)
+                    if !s.paused {
+                        sh.every("tick", std.time.millis(s.interval_ms), Msg.Tick)
+                    }
+                },
+                |_w, s, mut v| { draw(s, mut v) },
+                |mut s, move m, mut cmds| { app_update(mut s, move m, mut cmds) },
+            )
+        }
+        0u8
+    }
+}
