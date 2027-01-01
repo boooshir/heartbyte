@@ -68,8 +68,14 @@ fn cur_theme(s: State) -> heartbyte.theme.Theme {
     }
 }
 
+const FONT_SCALE: f32 = 1.18
+
+fn fs(pt: f32) -> f32 {
+    pt * FONT_SCALE
+}
+
 fn txt(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32) {
-    let st = v.style(ui.Style { color: Option.Some(color), font: ui.Font { size_pt: size, tabular_digits: true } })
+    let st = v.style(ui.Style { color: Option.Some(color), font: ui.Font { face: ui.FACE_USER, size_pt: fs(size), tabular_digits: true } })
     v.text(key, text, st)
 }
 
@@ -97,36 +103,69 @@ fn bar_canvas(mut v: ui.View<Msg>, key: str, w: f32, h: f32, frac: f64, color: u
     })
 }
 
-fn graph(mut v: ui.View<Msg>, key: str, w: f32, h: f32, series: Vec<f64>, lo: f64, hi: f64, color: ui.Color) {
+fn gx(i: u64, start_slot: u64, bw: f32) -> f32 {
+    bw * (start_slot + i).to_f64().to_f32() / 59.0
+}
+
+fn gy(val: f64, lo: f64, hi: f64, bh: f32) -> f32 {
+    let v = if val < lo { lo } else if val > hi { hi } else { val }
+    bh - ((v - lo) / (hi - lo) * bh.to_f64()).to_f32()
+}
+
+fn graph(mut v: ui.View<Msg>, key: str, w: f32, h: f32, series: Vec<f64>, lo: f64, hi: f64, color: ui.Color, base: ui.Color) {
     v.canvas_static(key, ui.Size { w, h }, |mut c: ui.canvas.Ctx| {
         let n = series.len()
-        if n < 2 {
+        if n == 0 {
             return
         }
         let bw = c.bounds.w
         let bh = c.bounds.h
-        let span = hi - lo
-        let i = 0u64
-        for _ in 0..(n - 1) {
-            let x0 = bw * i.to_f64().to_f32() / (n - 1).to_f64().to_f32()
-            let x1 = bw * (i + 1).to_f64().to_f32() / (n - 1).to_f64().to_f32()
-            let y0 = bh - ((series[i] - lo) / span * bh.to_f64()).to_f32()
-            let y1 = bh - ((series[i + 1] - lo) / span * bh.to_f64()).to_f32()
-            let ink = color.with_alpha(0.12)
-            c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x1, bh), ink, 0u32)
-            c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, bh), ui.canvas.Pt.new(x0, bh), ink, 0u32)
-            i += 1
+        // Right-aligned 60-slot time axis: new samples enter at the right, no rescaling.
+        let start_slot = if n >= 60 { 0u64 } else { 60u64 - n }
+        let top_ink = ui.Color.over_srgb(base, color, 0.42)
+        let bot_ink = ui.Color.over_srgb(base, color, 0.03)
+        if n >= 2 {
+            let i = 0u64
+            for _ in 0..(n - 1) {
+                let x0 = gx(i, start_slot, bw)
+                let x1 = gx(i + 1, start_slot, bw)
+                let y0 = gy(series[i], lo, hi, bh)
+                let y1 = gy(series[i + 1], lo, hi, bh)
+                let a = ui.canvas.Pt.new(x0, y0)
+                let b = ui.canvas.Pt.new(x1, y1)
+                let c1 = ui.canvas.Pt.new(x1, bh)
+                let d = ui.canvas.Pt.new(x0, bh)
+                c.tri(a, b, c1, top_ink, top_ink, bot_ink, 0u32)
+                c.tri(a, c1, d, top_ink, bot_ink, bot_ink, 0u32)
+                i += 1
+            }
         }
-        let j = 0u64
-        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color }
-        for _ in 0..(n - 1) {
-            let x0 = bw * j.to_f64().to_f32() / (n - 1).to_f64().to_f32()
-            let x1 = bw * (j + 1).to_f64().to_f32() / (n - 1).to_f64().to_f32()
-            let y0 = bh - ((series[j] - lo) / span * bh.to_f64()).to_f32()
-            let y1 = bh - ((series[j + 1] - lo) / span * bh.to_f64()).to_f32()
-            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
-            j += 1
+        // Faint horizontal grid lines at 25 / 50 / 75 percent.
+        let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.over_srgb(base, color, 0.16) }
+        let g = 1u64
+        for _ in 0..3 {
+            let gyv = bh - bh * (g.to_f64() * 25.0 / 100.0).to_f32()
+            c.line(ui.canvas.Pt.new(0.0, gyv), ui.canvas.Pt.new(bw, gyv), grid_st)
+            g += 1
         }
+        if n >= 2 {
+            let j = 0u64
+            let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: ui.CAP_ROUND }
+            for _ in 0..(n - 1) {
+                c.line(ui.canvas.Pt.new(gx(j, start_slot, bw), gy(series[j], lo, hi, bh)), ui.canvas.Pt.new(gx(j + 1, start_slot, bw), gy(series[j + 1], lo, hi, bh)), st)
+                j += 1
+            }
+        }
+        // Current-value marker at the newest sample.
+        let last = n - 1
+        let lx = gx(last, start_slot, bw)
+        let ly = gy(series[last], lo, hi, bh)
+        let r = 2.0
+        let dx = if lx + r > bw { bw - lx } else { r }
+        let mx = if lx - dx < 0.0 { 0.0 } else { lx - dx }
+        let my = if ly - r < 0.0 { 0.0 } else { ly - r }
+        c.tri_solid(ui.canvas.Pt.new(mx, my), ui.canvas.Pt.new(mx + r * 2.0, my), ui.canvas.Pt.new(mx + r * 2.0, my + r * 2.0), top_ink, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(mx, my), ui.canvas.Pt.new(mx + r * 2.0, my + r * 2.0), ui.canvas.Pt.new(mx, my + r * 2.0), top_ink, 0u32)
     })
 }
 
@@ -229,31 +268,31 @@ fn paint_brand_heart(mut c: ui.canvas.Ctx, ink: ui.Color) {
 
 fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     let vw = v.width()
-    let compact = vw < 1000.0
+    let compact = vw < 1100.0
+    let show_labels = vw >= 900.0
+    let hide_brand_text = compact && show_labels
     let heart_red = heartbyte.theme.rgb(255, 70, 85)
     let active_pill = ui.Color.over_srgb(t.bg, heart_red, 0.16)
+    let brand_w = if hide_brand_text { 28.0 } else if compact { 120.0 } else { 160.0 }
     v.row("hdr", ui.Box { h: .Fixed(52.0), gap: if compact { 8.0 } else { 20.0 }, pad: ui.Insets.xy(16.0, 8.0), align: ui.Align.Center }) { mut v =>
-        v.row("brand_row", ui.Box { w: .Fixed(if compact { 120.0 } else { 132.0 }), gap: 8.0, align: ui.Align.Center }) { mut v =>
+        v.row("brand_row", ui.Box { w: .Fixed(brand_w), gap: 8.0, align: ui.Align.Center }) { mut v =>
             v.canvas_static("brand_icon", ui.Size { w: 28.0, h: 28.0 }, |mut c: ui.canvas.Ctx| {
                 paint_brand_heart(mut c, heart_red)
             })
-            txt(mut v, "brand", "heartbyte", t.text, 15.0)
+            if !hide_brand_text {
+                txt(mut v, "brand", "heartbyte", t.text, 15.0)
+            }
         }
-        let show_labels = vw >= 900.0
         let titles: Vec<str> = ["Overview", "Applications", "Processes"]
         let tws: Vec<f32> = if !show_labels {
             [32.0, 32.0, 32.0]
-        } else if compact {
-            [96.0, 124.0, 108.0]
         } else {
-            [116.0, 140.0, 120.0]
+            [108.0, 142.0, 118.0]
         }
         let tabs_w = if !show_labels {
             112.0
-        } else if compact {
-            344.0
         } else {
-            392.0
+            384.0
         }
         v.row("tabs", ui.Box { w: .Fixed(tabs_w), gap: 8.0, align: ui.Align.Center }) { mut v =>
             let names: Vec<str> = ["overview", "apps", "procs"]
@@ -281,7 +320,7 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                             }
                         })
                         if show_labels {
-                            let lbl_st = v.style(ui.Style { color: Option.Some(col), font: ui.Font { size_pt: 13.0 } })
+                            let lbl_st = v.style(ui.Style { color: Option.Some(col), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                             v.text("tab_lbl", titles[i].clone(), lbl_st)
                         }
                     }
@@ -309,7 +348,7 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     ""
                 }
                 let info = "${s.snap.host} · ${s.snap.kernel}   up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}   load ${load}   ${heartbyte.model.fmt1(s.interval_ms.to_f64() / 1000.0)} s"
-                v.text_box("hdr_info", info, ui.Sizing.Fixed(520.0), ui.Sizing.Fixed(20.0), v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { size_pt: 12.0, tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) }))
+                v.text_box("hdr_info", info, ui.Sizing.Fixed(520.0), ui.Sizing.Fixed(20.0), v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0), tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) }))
             }
         } else {
             let gpu_lbl = match s.snap.gpu.clone() {
@@ -322,10 +361,10 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 0.0
             }
             if compact {
-                v.row("hdr_stats", ui.Box { w: .Fixed(180.0), gap: 6.0, align: ui.Align.Center }) { mut v =>
-                    cell(mut v, "hs_cpu", "cpu ${heartbyte.model.pct_int_str(s.snap.cpu.total_pct)}", 56.0, false, t.cpu, 12.0)
-                    cell(mut v, "hs_gpu", gpu_lbl.clone(), 56.0, false, t.gpu, 12.0)
-                    cell(mut v, "hs_mem", "mem ${heartbyte.model.pct_int_str(mempct)}", 56.0, false, t.memory, 12.0)
+                v.row("hdr_stats", ui.Box { w: .Fixed(208.0), gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    cell(mut v, "hs_cpu", "cpu ${heartbyte.model.pct_int_str(s.snap.cpu.total_pct)}", 64.0, false, t.cpu, 12.0)
+                    cell(mut v, "hs_gpu", gpu_lbl.clone(), 64.0, false, t.gpu, 12.0)
+                    cell(mut v, "hs_mem", "mem ${heartbyte.model.pct_int_str(mempct)}", 64.0, false, t.memory, 12.0)
                 }
             } else {
                 v.row("hdr_stats", ui.Box { gap: 14.0 }) { mut v =>
@@ -343,6 +382,7 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             border_w: 1.0,
             radius: 6.0,
             color: Option.Some(t.text),
+            font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) },
             pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(10.0, 6.0) }
         })
         v.button_styled("theme_pick", "${cur_name} ▾", pick_st, Msg.ToggleThemeMenu)
@@ -354,7 +394,10 @@ fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
         return
     }
     let n = s.themes.len()
-    let panel_h = 80.0 + n.to_f32() * 36.0
+    let vh = v.height()
+    let raw_h = 80.0 + n.to_f32() * 36.0
+    let max_h = if vh > 200.0 { vh - 110.0 } else { 320.0 }
+    let panel_h = if raw_h > max_h { max_h } else { raw_h }
     v.row("theme_anchor", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
         v.spacer("theme_sp", ui.Sizing.Fill, ui.Sizing.Hug)
         let bg_st = v.style(ui.Style {
@@ -369,20 +412,24 @@ fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             v.rect("theme_menu_bg", ui.Box { style: bg_st, w: .Fixed(240.0), h: .Fixed(panel_h) })
             v.col("theme_menu", ui.Box { w: .Fixed(240.0), h: .Fixed(panel_h), pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
                 v.key(.Escape, ui.Mods {}, Msg.CloseTheme)
-                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { size_pt: 11.0 } })
+                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) } })
                 v.text("theme_title", "Theme", title_st)
-                let i = 0u64
-                for th in s.themes {
-                    let marker = if i == s.theme_ix { "● " } else { "  " }
-                    let item_st = if i == s.theme_ix {
-                        v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.row_selected), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
-                    } else {
-                        v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                v.scroll("theme_list_scroll", ui.Box { h: .Fill }) { mut v =>
+                    v.col("theme_list", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                        let i = 0u64
+                        for th in s.themes {
+                            let marker = if i == s.theme_ix { "● " } else { "  " }
+                            let item_st = if i == s.theme_ix {
+                                v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.row_selected), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                            } else {
+                                v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                            }
+                            v.button_styled("theme_item_${i}", "${marker}${th.name}", item_st, Msg.SetTheme { ix: i })
+                            i += 1
+                        }
                     }
-                    v.button_styled("theme_item_${i}", "${marker}${th.name}", item_st, Msg.SetTheme { ix: i })
-                    i += 1
                 }
-                let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                 v.button_styled("theme_close", "Close", close_st, Msg.CloseTheme)
             }
         }
@@ -419,7 +466,7 @@ fn core_cell(c: heartbyte.collect.Core, mut v: ui.View<Msg>, t: heartbyte.theme.
 }
 
 fn cpu_charts(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, graph_w: f32) {
-    graph(mut v, "cpu_graph", graph_w, 116.0, s.cpu_hist.values(), 0.0, 100.0, t.cpu)
+    graph(mut v, "cpu_graph", graph_w, 116.0, s.cpu_hist.values(), 0.0, 100.0, t.cpu, t.panel)
     v.row("cpu_axis", ui.Box { gap: 8.0 }) { mut v =>
         txt(mut v, "ax1", "60s ago", t.muted, 11.0)
         v.spacer("ax_sp", ui.Sizing.Fill, ui.Sizing.Hug)
@@ -436,7 +483,11 @@ fn cpu_charts(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, graph_w: 
         }
         txt(mut v, "ta2", "60s peak ${maxf(s.temp_hist.values()).to_u64()} °C · limit ${lim}", t.muted, 11.0)
     }
-    graph(mut v, "temp_graph", graph_w, 40.0, s.temp_hist.values(), 30.0, 80.0, t.temperature)
+    let temp_hi = match s.snap.cpu.limit_c {
+        Option.Some(l) => if l > 30.0 { l } else { 80.0 },
+        Option.None => 80.0
+    }
+    graph(mut v, "temp_graph", graph_w, 40.0, s.temp_hist.values(), 30.0, temp_hi, t.temperature, t.panel)
 }
 
 fn cores_grid(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
@@ -474,7 +525,7 @@ fn gpu_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t:
                     let gf = match g.fan_pct { Option.Some(x) => "fan ${x.to_u64()}%", Option.None => "fan n/a" }
                     txt(mut v, "gpu_stats", "${gt} · ${gw} · ${gf}", t.muted, 12.0)
                 }
-                graph(mut v, "gpu_graph", w, 88.0, s.gpu_hist.values(), 0.0, 100.0, t.gpu)
+                graph(mut v, "gpu_graph", w, 88.0, s.gpu_hist.values(), 0.0, 100.0, t.gpu, t.panel)
                 if g.vram_total > 0 {
                     v.row("vram_row", ui.Box { gap: 8.0 }) { mut v =>
                         txt(mut v, "vram_lbl", "VRAM", t.muted, 11.0)
@@ -494,22 +545,34 @@ fn gpu_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t:
     }
 }
 
+fn legend_item(mut v: ui.View<Msg>, key: str, label: str, value: str, ink: ui.Color, text_color: ui.Color, muted: ui.Color) {
+    let dot_st = v.style(ui.Style { bg: Option.Some(ink), radius: 2.0 })
+    v.col(key, ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.row("lrow", ui.Box { gap: 6.0, align: ui.Align.Center }) { mut v =>
+            v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
+            txt(mut v, "lbl", label, muted, 11.0)
+        }
+        txt(mut v, "val", value, text_color, 13.0)
+    }
+}
+
 fn mem_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, w: f32) {
     let ps3 = panel_style(mut v, t)
-    v.col("mem_panel", ui.Box { w: .Fill, gap: 8.0, style: ps3 }) { mut v =>
+    v.col("mem_panel", ui.Box { w: .Fill, gap: 10.0, style: ps3 }) { mut v =>
         let mempct = if snap.mem.total > 0 { snap.mem.used.to_f64() * 100.0 / snap.mem.total.to_f64() } else { 0.0 }
-        v.row("mem_head", ui.Box { gap: 12.0 }) { mut v =>
+        let cache_ink = ui.Color.over_srgb(t.panel, t.memory, 0.55)
+        v.row("mem_head", ui.Box { gap: 10.0, align: ui.Align.Center }) { mut v =>
             txt(mut v, "mem_lbl", "Memory", t.memory, 13.0)
             txt(mut v, "mem_pct", heartbyte.model.pct_int_str(mempct), t.text, 28.0)
+            v.spacer("mem_hsp", ui.Sizing.Fill, ui.Sizing.Hug)
             txt(mut v, "mem_of", "${heartbyte.model.fmt_bytes_long(snap.mem.used)} of ${heartbyte.model.fmt_bytes_long(snap.mem.total)} used", t.muted, 12.0)
         }
-        v.canvas_static("mem_bar", ui.Size { w, h: 18.0 }, |mut c: ui.canvas.Ctx| {
+        v.canvas_static("mem_bar", ui.Size { w, h: 16.0 }, |mut c: ui.canvas.Ctx| {
             let bw = c.bounds.w
             let bh = c.bounds.h
             let tot = snap.mem.total.to_f64()
             let fu = if tot > 0.0 { (snap.mem.used.to_f64() / tot * bw.to_f64()).to_f32() } else { 0.0 }
             let fc = if tot > 0.0 { (snap.mem.cache.to_f64() / tot * bw.to_f64()).to_f32() } else { 0.0 }
-            let cache_ink = ui.Color.over_srgb(t.panel, t.memory, 0.55)
             c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, 0.0), ui.canvas.Pt.new(bw, bh), t.track, 0u32)
             c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(bw, bh), ui.canvas.Pt.new(0.0, bh), t.track, 0u32)
             c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu, bh), t.memory, 0u32)
@@ -517,18 +580,25 @@ fn mem_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte
             c.tri_solid(ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu + fc, 0.0), ui.canvas.Pt.new(fu + fc, bh), cache_ink, 0u32)
             c.tri_solid(ui.canvas.Pt.new(fu, 0.0), ui.canvas.Pt.new(fu + fc, bh), ui.canvas.Pt.new(fu, bh), cache_ink, 0u32)
         })
-        v.row("mem_leg", ui.Box { gap: 24.0 }) { mut v =>
-            txt(mut v, "leg_used", "■ used ${heartbyte.model.fmt_bytes_long(snap.mem.used)}", t.memory, 12.0)
-            txt(mut v, "leg_cache", "■ cache ${heartbyte.model.fmt_bytes_long(snap.mem.cache)}", t.muted, 12.0)
-            txt(mut v, "leg_free", "□ free ${heartbyte.model.fmt_bytes_long(snap.mem.free)}", t.muted, 12.0)
+        v.row("mem_leg", ui.Box { gap: 12.0 }) { mut v =>
+            legend_item(mut v, "leg_used", "used", heartbyte.model.fmt_bytes_long(snap.mem.used), t.memory, t.text, t.muted)
+            legend_item(mut v, "leg_cache", "cache", heartbyte.model.fmt_bytes_long(snap.mem.cache), cache_ink, t.text, t.muted)
+            legend_item(mut v, "leg_free", "free", heartbyte.model.fmt_bytes_long(snap.mem.free), t.track, t.text, t.muted)
         }
-        v.row("swap_row", ui.Box { gap: 12.0 }) { mut v =>
+        let div_st = v.style(ui.Style { bg: Option.Some(t.line) })
+        v.rect("mem_div", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+        v.row("swap_row", ui.Box { gap: 10.0, align: ui.Align.Center }) { mut v =>
             txt(mut v, "swap_lbl", "swap", t.muted, 12.0)
             v.spacer("swap_sp", ui.Sizing.Fill, ui.Sizing.Hug)
-            txt(mut v, "swap_val", "${heartbyte.model.fmt_bytes_long(snap.mem.swap_used)} / ${heartbyte.model.fmt_bytes_long(snap.mem.swap_total)}", t.muted, 12.0)
+            let sval = if snap.mem.swap_total > 0 {
+                "${heartbyte.model.fmt_bytes_long(snap.mem.swap_used)} / ${heartbyte.model.fmt_bytes_long(snap.mem.swap_total)}"
+            } else {
+                "disabled"
+            }
+            txt(mut v, "swap_val", sval, t.muted, 12.0)
         }
         let sfrac = if snap.mem.swap_total > 0 { snap.mem.swap_used.to_f64() / snap.mem.swap_total.to_f64() } else { 0.0 }
-        bar_canvas(mut v, "swap_bar", 120.0, 6.0, sfrac, t.memory, t.track)
+        bar_canvas(mut v, "swap_bar", w, 6.0, sfrac, t.memory, t.track)
     }
 }
 
@@ -566,7 +636,8 @@ fn top_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte
         v.row("top_head", ui.Box { gap: 8.0 }) { mut v =>
             txt(mut v, "top_title", "Top processes", t.text, 13.0)
             v.spacer("top_sp", ui.Sizing.Fill, ui.Sizing.Hug)
-            v.button("top_all", "All processes →", Msg.Go { ix: 2 })
+            let top_btn = v.style(ui.Style { bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+            v.button_styled("top_all", "All processes →", top_btn, Msg.Go { ix: 2 })
         }
         v.row("top_hdr", ui.Box { gap: 12.0 }) { mut v =>
             txt(mut v, "th_n", "name", t.muted, 11.0)
@@ -575,12 +646,9 @@ fn top_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte
             txt(mut v, "th_c", "cpu%", t.muted, 11.0)
             txt(mut v, "th_m", "mem", t.muted, 11.0)
         }
-        let top = heartbyte.model.sorted_procs(snap.procs.clone(), 4, true)
+        let top = heartbyte.model.top_procs(snap.procs, 5)
         let i = 0u64
         for p in top {
-            if i >= 5 {
-                break
-            }
             v.row("trow${i}", ui.Box { gap: 12.0 }) { mut v =>
                 txt(mut v, "tn", p.name.clone(), t.text, 12.0)
                 v.spacer("tsp", ui.Sizing.Fill, ui.Sizing.Hug)
@@ -594,7 +662,7 @@ fn top_panel(snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte
 }
 
 fn overview(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
-    let snap = s.snap.clone()
+    let snap = s.snap
     let vw = v.width()
     let narrow = vw < 1100.0
     // Panel inner width: root pad 24 + panel pad 32 + border 2 + scroll gutter 24.
@@ -629,16 +697,16 @@ fn overview(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             }
             if narrow {
                 v.col("cpu_body", ui.Box { gap: 12.0 }) { mut v =>
-                    cpu_charts(s.clone(), mut v, t, graph_w)
-                    cores_grid(snap.clone(), mut v, t)
+                    cpu_charts(s, mut v, t, graph_w)
+                    cores_grid(snap, mut v, t)
                 }
             } else {
                 v.row("cpu_body", ui.Box { gap: 16.0 }) { mut v =>
                     v.col("cpu_left", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        cpu_charts(s.clone(), mut v, t, graph_w)
+                        cpu_charts(s, mut v, t, graph_w)
                     }
                     v.col("cores", ui.Box { w: .Fixed(cores_w), gap: 5.0 }) { mut v =>
-                        cores_grid(snap.clone(), mut v, t)
+                        cores_grid(snap, mut v, t)
                     }
                 }
             }
@@ -646,25 +714,25 @@ fn overview(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
         // GPU + Memory
         if narrow {
             v.col("mid_row", ui.Box { gap: 12.0 }) { mut v =>
-                gpu_panel(s.clone(), snap.clone(), mut v, t, mid_w)
-                mem_panel(snap.clone(), mut v, t, mid_w)
+                gpu_panel(s, snap, mut v, t, mid_w)
+                mem_panel(snap, mut v, t, mid_w)
             }
         } else {
             v.row("mid_row", ui.Box { gap: 12.0 }) { mut v =>
-                gpu_panel(s.clone(), snap.clone(), mut v, t, mid_w)
-                mem_panel(snap.clone(), mut v, t, mid_w)
+                gpu_panel(s, snap, mut v, t, mid_w)
+                mem_panel(snap, mut v, t, mid_w)
             }
         }
         // Disks + Top processes
         if narrow {
             v.col("bot_row", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                disks_panel(snap.clone(), mut v, t)
-                top_panel(snap.clone(), mut v, t)
+                disks_panel(snap, mut v, t)
+                top_panel(snap, mut v, t)
             }
         } else {
             v.row("bot_row", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                disks_panel(snap.clone(), mut v, t)
-                top_panel(snap.clone(), mut v, t)
+                disks_panel(snap, mut v, t)
+                top_panel(snap, mut v, t)
             }
         }
     }
@@ -687,7 +755,8 @@ fn monogram(name: str) -> str {
 fn apps_rows(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool) {
     let gap = if narrow { 8.0 } else { 10.0 }
     let i = 0u64
-    for a in snap.apps.clone() {
+    for _ in 0..snap.apps.len() {
+        let a = snap.apps[i].clone()
         let sel = s.sel_app == i
         let row_st = if sel {
             v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 8.0, pad: ui.Insets.xy(8.0, 4.0) })
@@ -701,7 +770,7 @@ fn apps_rows(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Msg>, t:
             v.rect("accent", ui.Box { w: .Fixed(3.0), h: .Fixed(32.0), style: acc_st })
             let mono_st = v.style(ui.Style { bg: Option.Some(t.track), radius: 8.0 })
             v.col("amono_col", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: ui.Align.Center, justify: ui.Justify.Center, style: mono_st }) { mut v =>
-                let mt = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { size_pt: 12.0 }, text_align: Option.Some(ui.TextAlign.Center) })
+                let mt = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) }, text_align: Option.Some(ui.TextAlign.Center) })
                 v.text_box("amono", monogram(a.name.clone()), ui.Sizing.Fixed(32.0), ui.Sizing.Fixed(18.0), mt)
             }
             v.col("anames", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -741,7 +810,7 @@ fn apps_list_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Ms
                 bg: Option.Some(t.track),
                 radius: 10.0,
                 color: Option.Some(t.muted),
-                font: ui.Font { size_pt: 11.0 },
+                font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) },
                 text_align: Option.Some(ui.TextAlign.Center)
             })
             v.text_box("apps_count", "${snap.apps.len()} open", ui.Sizing.Fixed(72.0), ui.Sizing.Fixed(20.0), badge_st)
@@ -763,11 +832,11 @@ fn apps_list_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<Ms
                 txt(mut v, "apps_empty_txt", "No applications in app scopes", t.muted, 13.0)
             }
         } else if narrow {
-            apps_rows(s.clone(), snap.clone(), mut v, t, true)
+            apps_rows(s, snap, mut v, t, true)
         } else {
             v.scroll("apps_list_scroll", ui.Box { h: .Fill }) { mut v =>
                 v.col("apps_list_rows", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
-                    apps_rows(s.clone(), snap.clone(), mut v, t, false)
+                    apps_rows(s, snap, mut v, t, false)
                 }
             }
         }
@@ -826,54 +895,60 @@ fn apps_detail_panel(s: State, snap: heartbyte.collect.Snapshot, mut v: ui.View<
                 }
                 txt(mut v, "ad_confirm", "Quit ${a.name.clone()}? Sends SIGTERM to ${a.pids.len()} process(es).", t.text, 12.0)
                 v.row("ad_conf_row", ui.Box { gap: 8.0 }) { mut v =>
-                    let cbtn = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0) })
+                    let cbtn = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                     v.button_styled("ad_confirm_btn", "Confirm quit", cbtn, Msg.ConfirmSignal)
-                    let xbtn = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0) })
+                    let xbtn = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                     v.button_styled("ad_cancel_btn", "Cancel", xbtn, Msg.Cancel)
                 }
             }
         }
-        let show_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0) })
+        let show_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
         v.button_styled("ad_show", "Show in processes", show_st, Msg.ShowAppInProcs { ix: sel_ix })
-        let danger_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0) })
+        let danger_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
         v.button_styled("ad_quit", "Quit application…", danger_st, Msg.AskSignal { pid: a.main_pid, sig: 15 })
     }
 }
 
 fn applications(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
-    let snap = s.snap.clone()
+    let snap = s.snap
     let vw = v.width()
     let narrow = vw < 1100.0
     if narrow {
         v.scroll("apps_scroll", ui.Box { h: .Fill }) { mut v =>
             v.col("apps_stack", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
-                apps_list_panel(s.clone(), snap.clone(), mut v, t.clone(), true)
-                apps_detail_panel(s.clone(), snap.clone(), mut v, t, true)
+                apps_list_panel(s, snap, mut v, t, true)
+                apps_detail_panel(s, snap, mut v, t, true)
             }
         }
     } else {
         v.row("apps_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-            apps_list_panel(s.clone(), snap.clone(), mut v, t.clone(), false)
-            apps_detail_panel(s.clone(), snap.clone(), mut v, t, false)
+            apps_list_panel(s, snap, mut v, t, false)
+            apps_detail_panel(s, snap, mut v, t, false)
         }
     }
 }
 
 fn display_procs(s: State) -> Vec<heartbyte.collect.Proc> {
-    let filtered = heartbyte.model.filter_procs(s.snap.procs.clone(), s.query.clone(), s.scope, s.username.clone())
-    let sorted = heartbyte.model.sorted_procs(move filtered, s.sort_col, s.sort_desc)
+    let idxs = heartbyte.model.filter_indices(s.snap.procs, s.query, s.scope, s.username)
+    heartbyte.model.sort_indices(mut idxs, s.snap.procs, s.sort_col, s.sort_desc)
+    let out: Vec<heartbyte.collect.Proc> = []
+    for ix in idxs {
+        out.push(s.snap.procs[ix].clone())
+    }
     if s.tree {
-        heartbyte.model.tree_order(sorted)
+        heartbyte.model.tree_order(out)
     } else {
-        sorted
+        out
     }
 }
 
-fn find_proc(procs: Vec<heartbyte.collect.Proc>, pid: i64) -> Option<heartbyte.collect.Proc> {
-    for p in procs {
-        if p.pid == pid {
-            return Option.Some(p.clone())
+fn find_proc_index(procs: Vec<heartbyte.collect.Proc>, pid: i64) -> Option<u64> {
+    let i = 0u64
+    for _ in 0..procs.len() {
+        if procs[i].pid == pid {
+            return Option.Some(i)
         }
+        i += 1
     }
     Option.None
 }
@@ -894,7 +969,7 @@ fn cell_s(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, right: bool, c
     let al = if right { ui.TextAlign.Right } else { ui.TextAlign.Left }
     let st = v.style(ui.Style {
         color: Option.Some(color),
-        font: ui.Font { size_pt: size, tabular_digits: true },
+        font: ui.Font { face: ui.FACE_USER, size_pt: fs(size), tabular_digits: true },
         text_align: Option.Some(al)
     })
     v.text_box(key, text, w, ui.Sizing.Fixed(20.0), st)
@@ -908,7 +983,7 @@ fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, col
     let al = if right { ui.TextAlign.Right } else { ui.TextAlign.Left }
     let st = v.style(ui.Style {
         color: Option.Some(color),
-        font: ui.Font { size_pt: 11.0, tabular_digits: true },
+        font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0), tabular_digits: true },
         text_align: Option.Some(al)
     })
     v.col(key, ui.Box { w: .Fixed(w), gap: 0.0 }) { mut v =>
@@ -918,7 +993,7 @@ fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, col
 }
 
 fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
-    let snap = s.snap.clone()
+    let snap = s.snap
     let display = display_procs(s)
     let pvw = v.width()
     let narrow = pvw < 1100.0
@@ -934,26 +1009,26 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 border_w: 1.0,
                 radius: 8.0,
                 color: Option.Some(t.text),
-                font: ui.Font { size_pt: 13.0 },
+                font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) },
                 pad: ui.Insets.xy(10.0, 6.0)
             })
-            v.field("filter", "/ filter by name, user, pid, command", s.query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: fst }) { move ft => Msg.Query { text: ft } }
+            v.field("filter", "/ filter by name, user, pid, command", s.query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: fst, font: Option.Some(ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) }) }) { move ft => Msg.Query { text: ft } }
             let chip_names: Vec<str> = ["All", "My processes", "Running"]
             let ci = 0u64
             for _ in 0..3 {
                 let active = s.scope == ci
                 let cst = if active {
-                    v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                    v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
                 } else {
-                    v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                    v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
                 }
                 v.button_styled("chip_${ci}", chip_names[ci].clone(), cst, Msg.Scope { ix: ci })
                 ci += 1
             }
             let tst = if s.tree {
-                v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                v.style(ui.Style { bg: Option.Some(t.text), color: Option.Some(t.bg), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
             } else {
-                v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+                v.style(ui.Style { bg: Option.Some(t.panel), color: Option.Some(t.text), border: Option.Some(t.control_border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
             }
             v.button_styled("tree_btn", "Tree view", tst, Msg.ToggleTree)
             txt(mut v, "shown", "${display.len()} shown", t.muted, 12.0)
@@ -976,10 +1051,12 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                             if !narrow {
                                 head_cell(mut v, "h_thr", "thr", 32.0, true, t.muted, Msg.Sort { col: 6 })
                             }
-                            v.button("h_cmd", "command", Msg.Sort { col: 7 })
+                            let cmd_hdr_st = v.style(ui.Style { bg: Option.Some(t.track), color: Option.Some(t.muted), radius: 6.0, pad: ui.Insets.xy(8.0, 3.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) } })
+                            v.button_styled("h_cmd", "command", cmd_hdr_st, Msg.Sort { col: 7 })
                         }
                         let i = 0u64
-                        for p in display.clone() {
+                        for _ in 0..display.len() {
+                            let p = display[i].clone()
                             let sel = s.sel_pid == p.pid
                             let row_st = if sel {
                                 v.style(ui.Style { bg: Option.Some(t.row_selected), radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
@@ -987,7 +1064,7 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                                 v.style(ui.Style { radius: 4.0, pad: ui.Insets.xy(8.0, 2.0) })
                             }
                             let indent = if s.tree {
-                                let d = heartbyte.model.depth_of(p.clone(), snap.procs.clone())
+                                let d = heartbyte.model.depth_of(p, snap.procs)
                                 let dots = ""
                                 let k = 0u64
                                 for _ in 0..d {
@@ -1003,7 +1080,7 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                                 ""
                             }
                             let cpu_bg = ui.Color.over_srgb(t.panel, t.cpu, (p.cpu_pct / 100.0 * 0.28).to_f32())
-                            let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { size_pt: 12.0, tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
+                            let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0), tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
                             v.row("prow${i}", ui.Box { h: .Fixed(28.0), gap: 8.0, style: row_st, align: ui.Align.Center }) { mut v =>
                                 v.on_click(move Msg.SelectPid { pid: p.pid })
                                 cell(mut v, "ppid", "${p.pid}", 52.0, true, t.muted, 12.0)
@@ -1027,8 +1104,8 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     }
                 }
             }
-            let selected_p = match find_proc(snap.procs.clone(), s.sel_pid) {
-                Option.Some(found) => found,
+            let selected_p = match find_proc_index(snap.procs, s.sel_pid) {
+                Option.Some(found) => snap.procs[found].clone(),
                 Option.None => {
                     if snap.procs.len() > 0 {
                         snap.procs[0].clone()
@@ -1073,13 +1150,15 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     if s.confirm_pid == p.pid {
                         txt(mut v, "pd_confirm", "Confirm signal ${s.confirm_sig} to pid ${p.pid}?", t.danger, 12.0)
                         v.row("pd_conf_row", ui.Box { gap: 8.0 }) { mut v =>
-                            v.button("pd_confirm_btn", "Confirm", Msg.ConfirmSignal)
-                            v.button("pd_cancel_btn", "Cancel", Msg.Cancel)
+                            let pconf_st = v.style(ui.Style { bg: Option.Some(t.danger), color: Option.Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                            v.button_styled("pd_confirm_btn", "Confirm", pconf_st, Msg.ConfirmSignal)
+                            let pcanc_st = v.style(ui.Style { bg: Option.Some(t.panel), border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                            v.button_styled("pd_cancel_btn", "Cancel", pcanc_st, Msg.Cancel)
                         }
                     }
-                    let term_st = v.style(ui.Style { border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+                    let term_st = v.style(ui.Style { border: Option.Some(t.control_border), border_w: 1.0, color: Option.Some(t.text), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
                     v.button_styled("pd_term", "Terminate (SIGTERM)", term_st, Msg.AskSignal { pid: p.pid, sig: 15 })
-                    let kill_st = v.style(ui.Style { border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+                    let kill_st = v.style(ui.Style { border: Option.Some(t.danger), border_w: 1.0, color: Option.Some(t.danger), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) } })
                     v.button_styled("pd_kill", "Kill (SIGKILL)", kill_st, Msg.AskSignal { pid: p.pid, sig: 9 })
                 }
             }
@@ -1098,20 +1177,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
         v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Faster)
         v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Slower)
-        header(s.clone(), mut v, t.clone())
-        theme_menu_popover(s.clone(), mut v, t.clone())
+        header(s, mut v, t)
+        theme_menu_popover(s, mut v, t)
         v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
         if s.screen == 1 {
-            applications(s.clone(), mut v, t.clone())
+            applications(s, mut v, t)
         } else if s.screen == 2 {
-            processes(s.clone(), mut v, t.clone())
+            processes(s, mut v, t)
         } else {
             v.scroll("ov_scroll", ui.Box { h: .Fill }) { mut v =>
-                overview(s.clone(), mut v, t.clone())
+                overview(s, mut v, t)
             }
         }
         v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
-        footer(s.clone(), mut v, t.clone())
+        footer(s, mut v, t)
     }
 }
 
@@ -1274,7 +1353,7 @@ fn collect_and_update(mut s: State) needs { std.sys.Host, std.mem.Arena, heartby
     let d_total = if cur_total > s.prev_jiffies_total { cur_total - s.prev_jiffies_total } else { 0 }
     s.prev_jiffies_total = cur_total
     let procs_res: Option<(Vec<heartbyte.collect.Proc>, Vec<heartbyte.collect.ProcTick>)> = try {
-        let got = heartbyte.collect.collect_procs(s.prev_ticks.clone(), d_total)?
+        let got = heartbyte.collect.collect_procs(s.prev_ticks, d_total)?
         Option.Some(got)
     } catch {
         std.sys.IoError { .. } => Option.None
@@ -1306,11 +1385,11 @@ fn collect_and_update(mut s: State) needs { std.sys.Host, std.mem.Arena, heartby
     if s.boot_time > 0 && now_s > s.boot_time {
         s.snap.uptime_s = now_s - s.boot_time
     }
-    s.snap.apps = heartbyte.collect.collect_apps(s.snap.procs.clone(), s.desktops.clone(), now_s, s.boot_time)
+    s.snap.apps = heartbyte.collect.collect_apps(s.snap.procs, s.desktops, now_s, s.boot_time)
     let now_ms = std.time.wall_ns() / 1000000
     let dt_ms = if s.prev_ms > 0 && now_ms > s.prev_ms { now_ms - s.prev_ms } else { 0 }
     s.prev_ms = now_ms
-    let mount_res = heartbyte.collect.collect_mounts(s.prev_disks.clone(), dt_ms)
+    let mount_res = heartbyte.collect.collect_mounts(s.prev_disks, dt_ms)
     s.snap.mounts = mount_res.0
     s.prev_disks = mount_res.1
     let th = heartbyte.collect.collect_thermal()
@@ -1410,7 +1489,7 @@ fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys
 
 test "on switches screen, theme, pause and signal confirm" {
     let s = State {
-        snap: heartbyte.collect.fake_snapshot(),
+        snap: heartbyte.collect.blank_snapshot(),
         themes: heartbyte.theme.builtins(),
         cpu_hist: heartbyte.model.History.new(60),
         temp_hist: heartbyte.model.History.new(60),
@@ -1447,30 +1526,17 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
             Option.Some(t) => t,
             Option.None => ""
         }
-        let fake = heartbyte.collect.fake_snapshot()
-        let cpu_hist = heartbyte.model.History.new(60)
-        for x in fake.cpu_hist.clone() {
-            cpu_hist.push(x)
-        }
-        let temp_hist = heartbyte.model.History.new(60)
-        for x in fake.temp_hist.clone() {
-            temp_hist.push(x)
-        }
-        let gpu_hist = heartbyte.model.History.new(60)
-        for x in fake.gpu_hist.clone() {
-            gpu_hist.push(x)
-        }
         let desktops = heartbyte.collect.load_desktops()
         let state = State {
-            snap: fake,
+            snap: heartbyte.collect.blank_snapshot(),
             desktops,
             boot_time: heartbyte.collect.read_boot_time(),
             themes,
             theme_ix: 0,
             config_theme: saved.clone(),
-            cpu_hist,
-            temp_hist,
-            gpu_hist
+            cpu_hist: heartbyte.model.History.new(60),
+            temp_hist: heartbyte.model.History.new(60),
+            gpu_hist: heartbyte.model.History.new(60)
         }
         let init = state
         let i = 0u64
@@ -1483,6 +1549,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
         collect_and_update(mut init)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
+        let _ = r.font(ui.FACE_USER, "OpenMono", 0u8)
         let running = r.next(
             mut init,
             |s, mut sh| {
