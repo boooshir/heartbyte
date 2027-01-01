@@ -219,6 +219,6 @@ Mouse and in-app buttons cover selection, sorting, theme selection, confirmation
 
 heartbyte is licensed under the MIT License. See [LICENSE](LICENSE).
 
-Copyright (c) 2027 bashir ahmad.
+Copyright (c) 2027 @boooshir.
 
 Prebuilt release tarballs bundle `libwgpu_native.so` from wgpu-native v29, which is dual-licensed under MIT OR Apache-2.0. The Blood toolchain and `pkg/ui` remain under their own licenses.

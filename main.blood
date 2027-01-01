@@ -1,5 +1,9 @@
 namespace heartbyte
 
+const APP_VERSION: str = "0.1.2"
+const APP_CREATOR: str = "@boooshir"
+const APP_LICENSE: str = "MIT License"
+
 pub enum Msg {
     Tick
     Go { ix: u64 }
@@ -16,6 +20,8 @@ pub enum Msg {
     ShowAppInProcs { ix: u64 }
     ToggleThemeMenu
     CloseTheme
+    ToggleAbout
+    CloseAbout
     AskSignal { pid: i64, sig: i64 }
     ConfirmSignal
     Cancel
@@ -49,6 +55,7 @@ pub struct State {
     confirm_app_pids: Vec<i64> = []
     confirm_app_starts: Vec<u64> = []
     theme_menu: bool = false
+    about_open: bool = false
     cpu_prev: Option<heartbyte.collect.CpuSample> = Option.None
     prev_disks: Vec<heartbyte.collect.DiskSample> = []
     prev_ms: i64 = 0
@@ -385,6 +392,16 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) },
             pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(10.0, 6.0) }
         })
+        let about_st = v.style(ui.Style {
+            bg: Option.Some(t.panel),
+            border: Option.Some(t.control_border),
+            border_w: 1.0,
+            radius: 6.0,
+            color: Option.Some(t.muted),
+            font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) },
+            pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(8.0, 6.0) }
+        })
+        v.button_styled("about_btn", "v${APP_VERSION}", about_st, Msg.ToggleAbout)
         v.button_styled("theme_pick", "${cur_name} ▾", pick_st, Msg.ToggleThemeMenu)
     }
 }
@@ -1214,31 +1231,86 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     }
 }
 
+fn about_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    if !s.about_open {
+        return
+    }
+    let backdrop_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        bg: Option.Some(t.bg.with_alpha(0.65))
+    })
+    v.stack("about_overlay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("about_backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseAbout)
+        v.col("about_center", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+            v.key(.Escape, ui.Mods {}, Msg.CloseAbout)
+            let card_st = v.style(ui.Style {
+                overlay: true,
+                blocks_input: true,
+                bg: Option.Some(t.panel),
+                border: Option.Some(t.line),
+                border_w: 1.0,
+                radius: 10.0,
+                pad: ui.Insets.all(20.0)
+            })
+            v.col("about_card", ui.Box { w: .Fixed(360.0), h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(16.0) } })
+                let lbl_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                let val_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                v.text("about_title", "heartbyte", title_st)
+                v.row("about_ver_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("about_ver_lbl", "Version", lbl_st)
+                    v.spacer("about_ver_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.text("about_ver_val", "v${APP_VERSION}", val_st)
+                }
+                v.row("about_creator_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("about_creator_lbl", "Creator", lbl_st)
+                    v.spacer("about_creator_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.text("about_creator_val", APP_CREATOR, val_st)
+                }
+                v.row("about_lic_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("about_lic_lbl", "License", lbl_st)
+                    v.spacer("about_lic_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.text("about_lic_val", APP_LICENSE, val_st)
+                }
+                v.row("about_actions", ui.Box { w: .Fill, h: .Hug, justify: ui.Justify.End }) { mut v =>
+                    let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                    v.button_styled("about_close", "Close", close_st, Msg.CloseAbout)
+                }
+            }
+        }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let t = cur_theme(s)
     let root_st = v.style(ui.Style { bg: Option.Some(t.bg), pad: ui.Insets.all(12.0) })
-    v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
-        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.Go { ix: 0 })
-        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.Go { ix: 1 })
-        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.Go { ix: 2 })
-        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.TogglePause)
-        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
-        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Faster)
-        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Slower)
-        header(s, mut v, t)
-        theme_menu_popover(s, mut v, t)
-        v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
-        if s.screen == 1 {
-            applications(s, mut v, t)
-        } else if s.screen == 2 {
-            processes(s, mut v, t)
-        } else {
-            v.scroll("ov_scroll", ui.Box { h: .Fill }) { mut v =>
-                overview(s, mut v, t)
+    v.stack("app_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+            v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.Go { ix: 0 })
+            v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.Go { ix: 1 })
+            v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.Go { ix: 2 })
+            v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.TogglePause)
+            v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Faster)
+            v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Slower)
+            header(s, mut v, t)
+            theme_menu_popover(s, mut v, t)
+            v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
+            if s.screen == 1 {
+                applications(s, mut v, t)
+            } else if s.screen == 2 {
+                processes(s, mut v, t)
+            } else {
+                v.scroll("ov_scroll", ui.Box { h: .Fill }) { mut v =>
+                    overview(s, mut v, t)
+                }
             }
+            v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
+            footer(s, mut v, t)
         }
-        v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
-        footer(s, mut v, t)
+        about_modal(s, mut v, t)
     }
 }
 
@@ -1279,8 +1351,20 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.theme_menu = false
         }
-        Msg.ToggleThemeMenu => s.theme_menu = !s.theme_menu
+        Msg.ToggleThemeMenu => {
+            s.theme_menu = !s.theme_menu
+            if s.theme_menu {
+                s.about_open = false
+            }
+        }
         Msg.CloseTheme => s.theme_menu = false
+        Msg.ToggleAbout => {
+            s.about_open = !s.about_open
+            if s.about_open {
+                s.theme_menu = false
+            }
+        }
+        Msg.CloseAbout => s.about_open = false
         Msg.SelectPid { pid } => s.sel_pid = pid
         Msg.SelectApp { ix } => s.sel_app = ix
         Msg.ShowAppInProcs { ix } => {
@@ -1553,6 +1637,16 @@ test "on switches screen, theme, pause and signal confirm" {
     assert s.paused
     on(mut s, Msg.AskSignal { pid: 5312, sig: 15 }, mut cmds)
     assert s.confirm_pid == 5312
+    on(mut s, Msg.ToggleAbout, mut cmds)
+    assert s.about_open
+    on(mut s, Msg.ToggleThemeMenu, mut cmds)
+    assert s.theme_menu
+    assert !s.about_open
+    on(mut s, Msg.ToggleAbout, mut cmds)
+    assert s.about_open
+    assert !s.theme_menu
+    on(mut s, Msg.CloseAbout, mut cmds)
+    assert !s.about_open
     on(mut s, Msg.Cancel, mut cmds)
     assert s.confirm_pid == 0
 }
