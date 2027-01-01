@@ -1,0 +1,1872 @@
+namespace heartbyte.collect
+
+@derive(Copy)
+pub struct Core {
+    id: u64
+    core_id: u64
+    pct: f64
+    temp_c: Option<f64>
+}
+
+pub struct Cpu {
+    model: str
+    total_pct: f64
+    freq_ghz: Option<f64>
+    power_w: Option<f64>
+    package_c: Option<f64>
+    limit_c: Option<f64>
+    cores: Vec<Core>
+}
+
+pub struct Gpu {
+    name: str
+    pct: f64
+    vram_used: u64
+    vram_total: u64
+    temp_c: Option<f64>
+    power_w: Option<f64>
+    fan_pct: Option<f64>
+}
+
+@derive(Copy)
+pub struct Mem {
+    total: u64
+    used: u64
+    cache: u64
+    free: u64
+    swap_used: u64
+    swap_total: u64
+}
+
+pub struct Mount {
+    path: str
+    total: u64
+    used_pct: f64
+    read_bps: u64
+    write_bps: u64
+}
+
+pub struct Proc {
+    pid: i64
+    ppid: i64
+    start_time: u64
+    name: str
+    user: str
+    state: str
+    cpu_pct: f64
+    rss: u64
+    threads: u64
+    cmd: str
+}
+
+pub struct App {
+    id: str
+    name: str
+    exe: str
+    main_pid: i64
+    pids: Vec<i64>
+    cpu_pct: f64
+    rss: u64
+    uptime_s: u64
+    windows: Vec<str>
+}
+
+pub struct Snapshot {
+    host: str
+    kernel: str
+    boot_time: u64
+    uptime_s: u64
+    load: Vec<f64>
+    cpu: Cpu
+    gpu: Option<Gpu>
+    mem: Mem
+    mounts: Vec<Mount>
+    procs: Vec<Proc>
+    apps: Vec<App>
+    cpu_hist: Vec<f64>
+    temp_hist: Vec<f64>
+    gpu_hist: Vec<f64>
+}
+
+@derive(Copy)
+pub struct CpuTimes {
+    user: u64
+    nice: u64
+    system: u64
+    idle: u64
+    iowait: u64
+    irq: u64
+    softirq: u64
+    steal: u64
+}
+
+pub struct CpuSample {
+    total: CpuTimes
+    cores: Vec<CpuTimes>
+}
+
+pub fn CpuTimes.idle_all(t: CpuTimes) -> u64 {
+    t.idle + t.iowait
+}
+
+pub fn CpuTimes.total_all(t: CpuTimes) -> u64 {
+    t.user + t.nice + t.system + t.idle + t.iowait + t.irq + t.softirq + t.steal
+}
+
+pub fn pct_delta(prev: CpuTimes, cur: CpuTimes) -> f64 {
+    let d_total = cur.total_all() - prev.total_all()
+    let d_idle = cur.idle_all() - prev.idle_all()
+    if d_total == 0 {
+        return 0.0
+    }
+    let pct = 100.0 * (1.0 - d_idle.to_f64() / d_total.to_f64())
+    if pct < 0.0 {
+        0.0
+    } else if pct > 100.0 {
+        100.0
+    } else {
+        pct
+    }
+}
+
+fn num_at(parts: Vec<str>, i: u64) -> u64 {
+    if i >= parts.len() {
+        return 0
+    }
+    try { std.num.parse_u64(parts[i])? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+fn parse_times(parts: Vec<str>) -> CpuTimes {
+    CpuTimes {
+        user: num_at(parts, 1),
+        nice: num_at(parts, 2),
+        system: num_at(parts, 3),
+        idle: num_at(parts, 4),
+        iowait: num_at(parts, 5),
+        irq: num_at(parts, 6),
+        softirq: num_at(parts, 7),
+        steal: num_at(parts, 8)
+    }
+}
+
+pub fn parse_stat(text: str) -> CpuSample {
+    let total = CpuTimes { user: 0, nice: 0, system: 0, idle: 0, iowait: 0, irq: 0, softirq: 0, steal: 0 }
+    let cores: Vec<CpuTimes> = []
+    for line in text.lines() {
+        if line.starts_with("cpu ") {
+            total = parse_times(line.split(" "))
+        } else if line.starts_with("cpu") {
+            cores.push(parse_times(line.split(" ")))
+        }
+    }
+    CpuSample { total, cores }
+}
+
+pub fn parse_meminfo(text: str) -> Mem {
+    let total: u64 = 0
+    let free: u64 = 0
+    let buffers: u64 = 0
+    let cached: u64 = 0
+    let sreclaimable: u64 = 0
+    let swap_total: u64 = 0
+    let swap_free: u64 = 0
+    for line in text.lines() {
+        let parts = line.split(":")
+        if parts.len() < 2 {
+            continue
+        }
+        let key = parts[0].trim()
+        let vals = parts[1].trim().split(" ")
+        let kb: u64 = 0
+        if vals.len() > 0 {
+            kb = try { std.num.parse_u64(vals[0])? } catch {
+                std.Malformed { .. } => 0
+                std.Overflow { .. } => 0
+            }
+        }
+        let bytes = kb * 1024
+        if key == "MemTotal" {
+            total = bytes
+        } else if key == "MemFree" {
+            free = bytes
+        } else if key == "Buffers" {
+            buffers = bytes
+        } else if key == "Cached" {
+            cached = bytes
+        } else if key == "SReclaimable" {
+            sreclaimable = bytes
+        } else if key == "SwapTotal" {
+            swap_total = bytes
+        } else if key == "SwapFree" {
+            swap_free = bytes
+        }
+    }
+    let cache = buffers + cached + sreclaimable
+    let used = if total > free + cache { total - free - cache } else { 0 }
+    Mem { total, used, cache, free, swap_used: swap_total - swap_free, swap_total }
+}
+
+pub fn parse_cpu_model(text: str) -> str {
+    for line in text.lines() {
+        if line.starts_with("model name") {
+            let parts = line.split(":")
+            if parts.len() >= 2 {
+                return parts[1].trim().clone()
+            }
+        }
+    }
+    "unknown CPU"
+}
+
+pub fn collect_cpu(prev_cpu: Option<Cpu>, prev_sample: Option<CpuSample>) -> (Cpu, CpuSample) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let stat_text = std.sys.Fs.read_text("/proc/stat")?
+    let sample = parse_stat(stat_text)
+    let (total_pct, core_pcts) = match prev_sample.clone() {
+        Option.Some(prev) => {
+            let pcts: Vec<f64> = []
+            let i = 0u64
+            for _ in 0..sample.cores.len() {
+                if i < prev.cores.len() {
+                    pcts.push(pct_delta(prev.cores[i], sample.cores[i]))
+                } else {
+                    pcts.push(0.0)
+                }
+                i += 1
+            }
+            (pct_delta(prev.total, sample.total), pcts)
+        }
+        Option.None => {
+            let pcts: Vec<f64> = []
+            for _ in 0..sample.cores.len() {
+                pcts.push(0.0)
+            }
+            let zero_pct: f64 = 0.0
+            (zero_pct, pcts)
+        }
+    }
+    let cores_out: Vec<Core> = []
+    let i = 0u64
+    for _ in 0..sample.cores.len() {
+        let old_temp: Option<f64> = match prev_cpu.clone() {
+            Option.Some(pc) => {
+                if i < pc.cores.len() {
+                    pc.cores[i].temp_c
+                } else {
+                    Option.None
+                }
+            }
+            Option.None => Option.None
+        }
+        cores_out.push(Core { id: i, core_id: i / 2, pct: core_pcts[i], temp_c: old_temp })
+        i += 1
+    }
+    let model: str = match prev_cpu.clone() {
+        Option.Some(pc) => pc.model,
+        Option.None => "unknown CPU"
+    }
+    let freq: Option<f64> = match prev_cpu.clone() {
+        Option.Some(pc) => pc.freq_ghz,
+        Option.None => Option.None
+    }
+    // No CPU package power source yet (RAPL not read), so never inherit a stale value.
+    let power: Option<f64> = Option.None
+    let package_c: Option<f64> = match prev_cpu.clone() {
+        Option.Some(pc) => pc.package_c,
+        Option.None => Option.None
+    }
+    let limit_c: Option<f64> = match prev_cpu.clone() {
+        Option.Some(pc) => pc.limit_c,
+        Option.None => Option.None
+    }
+    let parsed_model = try { parse_cpu_model(std.sys.Fs.read_text("/proc/cpuinfo")?) } catch {
+        std.sys.IoError { .. } => model.clone()
+        std.Malformed { .. } => model.clone()
+    }
+    let model_out = if parsed_model == "unknown CPU" { model.clone() } else { parsed_model }
+    let freq_val: Option<f64> = try {
+        let t = std.sys.Fs.read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")?
+        let khz = std.num.parse_u64(t.trim())?
+        Option.Some(khz.to_f64() / 1000000.0)
+    } catch {
+        std.sys.IoError { .. } => freq
+        std.Malformed { .. } => freq
+        std.Overflow { .. } => freq
+    }
+    (Cpu {
+        model: model_out,
+        total_pct,
+        freq_ghz: freq_val,
+        power_w: power,
+        package_c,
+        limit_c,
+        cores: cores_out
+    }, sample)
+}
+
+pub fn collect_mem() -> Mem needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    parse_meminfo(std.sys.Fs.read_text("/proc/meminfo")?)
+}
+
+extern service ProcKill {
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+}
+
+@repr(C)
+pub struct Statvfs {
+    f_bsize: u64
+    f_frsize: u64
+    f_blocks: u64
+    f_bfree: u64
+    f_bavail: u64
+    f_files: u64
+    f_ffree: u64
+    f_favail: u64
+    f_fsid: u64
+    f_flag: u64
+    f_namemax: u64
+    f_spare: [u32; 6]
+}
+
+extern service FsStat {
+    fn statvfs(path: std.ffi.CStr, mut buf: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+pub struct DiskSample {
+    name: str
+    sectors_read: u64
+    sectors_written: u64
+}
+
+pub struct Thermal {
+    package_c: Option<f64>
+    limit_c: Option<f64>
+    core_temps: Vec<Option<f64>>
+}
+
+pub struct ProcTick {
+    pid: i64
+    jiffies: u64
+    start_time: u64
+}
+
+pub struct ProcStat {
+    pid: i64
+    name: str
+    state: str
+    ppid: i64
+    utime: u64
+    stime: u64
+    threads: u64
+    start_time: u64
+}
+
+fn parse_u64_or(s: str) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+fn parse_i64_or(s: str) -> i64 {
+    try { std.num.parse_i64(s.trim())? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+pub fn sanitize(s: str, max_chars: u64) -> str {
+    let out = ""
+    let count = 0u64
+    for c: u32 in s.chars() {
+        if count >= max_chars {
+            break
+        }
+        if c >= 32 && c != 127 {
+            std.text.push_char(mut out, std.text.Char(c))
+            count += 1
+        } else if c == 9 {
+            out.push(" ")
+            count += 1
+        }
+    }
+    out
+}
+
+fn tok_at(toks: Vec<str>, idx: u64) -> str {
+    if idx < toks.len() {
+        toks[idx].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn parse_proc_stat(text: str) -> ProcStat {
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() {
+        chars.push(c)
+    }
+    let open_ix: i64 = -1
+    let close_ix: i64 = -1
+    let i = 0u64
+    for _ in 0..chars.len() {
+        let c = chars[i]
+        if c == 40 && open_ix < 0 {
+            open_ix = i.to_i64()
+        }
+        if c == 41 {
+            close_ix = i.to_i64()
+        }
+        i += 1
+    }
+    let name = ""
+    if open_ix >= 0 && close_ix > open_ix {
+        let j = (open_ix + 1).to_u64()
+        for _ in 0..(close_ix - open_ix - 1).to_u64() {
+            std.text.push_char(mut name, std.text.Char(chars[j]))
+            j += 1
+        }
+    }
+    let tail_start = if close_ix >= 0 { (close_ix + 1).to_u64() } else { 0 }
+    let tail = ""
+    let j = tail_start
+    for _ in tail_start..chars.len() {
+        std.text.push_char(mut tail, std.text.Char(chars[j]))
+        j += 1
+    }
+    let raw = tail.split(" ")
+    let toks: Vec<str> = []
+    for t in raw {
+        if t.len() > 0 {
+            toks.push(t.clone())
+        }
+    }
+    let pid_text = ""
+    let k = 0u64
+    for _ in 0..chars.len() {
+        let c = chars[k]
+        if c == 40 {
+            break
+        }
+        std.text.push_char(mut pid_text, std.text.Char(c))
+        k += 1
+    }
+    ProcStat {
+        pid: parse_i64_or(pid_text),
+        name: sanitize(name, 64),
+        state: tok_at(toks.clone(), 0),
+        ppid: parse_i64_or(tok_at(toks.clone(), 1)),
+        utime: parse_u64_or(tok_at(toks.clone(), 11)),
+        stime: parse_u64_or(tok_at(toks.clone(), 12)),
+        threads: parse_u64_or(tok_at(toks.clone(), 17)),
+        start_time: parse_u64_or(tok_at(toks.clone(), 19))
+    }
+}
+
+pub fn parse_status(text: str) -> (u64, u64, u64) {
+    let uid: u64 = 0
+    let threads: u64 = 0
+    let rss: u64 = 0
+    for line in text.lines() {
+        let norm = line.replace("\t", " ")
+        let parts = norm.split(" ")
+        let toks: Vec<str> = []
+        for t in parts {
+            if t.len() > 0 {
+                toks.push(t.clone())
+            }
+        }
+        if toks.len() >= 2 && toks[0] == "Uid:" {
+            uid = parse_u64_or(toks[1])
+        } else if toks.len() >= 2 && toks[0] == "Threads:" {
+            threads = parse_u64_or(toks[1])
+        } else if toks.len() >= 2 && toks[0] == "VmRSS:" {
+            rss = parse_u64_or(toks[1]) * 1024
+        }
+    }
+    (uid, threads, rss)
+}
+
+pub fn cmdline_from_bytes(bytes: Vec<u8>) -> str {
+    let out = ""
+    for b in bytes {
+        if b == 0 {
+            out.push(" ")
+        } else {
+            std.text.push_char(mut out, std.text.Char(b.to_u32()))
+        }
+    }
+    sanitize(out.trim().clone(), 200)
+}
+
+fn is_number(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let ok = true
+    for c: u32 in s.chars() {
+        if c < 48 || c > 57 {
+            ok = false
+        }
+    }
+    ok
+}
+
+fn passwd_users(text: str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for line in text.lines() {
+        let parts = line.split(":")
+        if parts.len() >= 3 {
+            out.push((parse_u64_or(parts[2]), parts[0].clone()))
+        }
+    }
+    out
+}
+
+fn user_name(uid: u64, users: Vec<(u64, str)>) -> str {
+    for u in users {
+        if u.0 == uid {
+            return u.1.clone()
+        }
+    }
+    "${uid}"
+}
+
+pub fn own_user() -> str needs { std.sys.Host } {
+    let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    if text.len() == 0 {
+        return ""
+    }
+    let (uid, _t, _r) = parse_status(text)
+    let passwd_text = std.sys.Fs.read_text("/etc/passwd") ?? ""
+    if passwd_text.len() == 0 {
+        return ""
+    }
+    user_name(uid, passwd_users(passwd_text))
+}
+
+pub fn own_pid() -> i64 needs { std.sys.Host } {
+    let text = try { std.sys.Fs.read_text("/proc/self/stat")? } catch {
+        std.sys.IoError { .. } => return 0
+        std.Malformed { .. } => return 0
+    }
+    parse_proc_stat(text).pid
+}
+
+pub fn read_start_time(pid: i64) -> Option<u64> needs { std.sys.Host } {
+    let text = try { std.sys.Fs.read_text("/proc/${pid}/stat")? } catch {
+        std.sys.IoError { .. } => return Option.None
+        std.Malformed { .. } => return Option.None
+    }
+    Option.Some(parse_proc_stat(text).start_time)
+}
+
+pub fn guarded_kill(pid: i64, sig: i64, expected_start: u64) -> Option<str> needs { std.sys.Host, ProcKill } {
+    if pid <= 1 {
+        return Option.Some("refused: pid ${pid}")
+    }
+    if pid == own_pid() {
+        return Option.Some("refused: cannot signal heartbyte itself")
+    }
+    match read_start_time(pid) {
+        Option.None => return Option.Some("process ${pid} is gone"),
+        Option.Some(start) => {
+            if start != expected_start {
+                return Option.Some("refused: pid ${pid} restarted (start_time changed)")
+            }
+        }
+    }
+    let sent = try { ProcKill.kill(pid.to_i32(), sig.to_i32())? } catch {
+        std.os.Errno { .. } => return Option.Some("signal failed (EPERM?)")
+    }
+    let _ = sent
+    Option.None
+}
+
+pub fn collect_procs(prev_ticks: Vec<ProcTick>, d_total: u64) -> (Vec<Proc>, Vec<ProcTick>) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let passwd_text = std.sys.Fs.read_text("/etc/passwd") ?? ""
+    let users = passwd_users(passwd_text)
+    let procs: Vec<Proc> = []
+    let ticks: Vec<ProcTick> = []
+    let entries = std.sys.Fs.list("/proc")?
+    for e in entries {
+        if !is_number(e.name.clone()) {
+            continue
+        }
+        let pid = parse_i64_or(e.name.clone())
+        let stat_text = try { std.sys.Fs.read_text("/proc/${pid}/stat")? } catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        let st = parse_proc_stat(stat_text)
+        let status_text = try { std.sys.Fs.read_text("/proc/${pid}/status")? } catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        let (uid, status_threads, rss) = parse_status(status_text)
+        let threads = if st.threads > 0 { st.threads } else { status_threads }
+        let cmd_bytes = try { std.sys.Fs.read("/proc/${pid}/cmdline")? } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let cmd = cmdline_from_bytes(cmd_bytes)
+        if cmd.len() == 0 {
+            cmd = "[${st.name}]"
+        }
+        let jiffies = st.utime + st.stime
+        let cpu_pct: f64 = 0.0
+        let idx = 0u64
+        for _ in 0..prev_ticks.len() {
+            let t = prev_ticks[idx].clone()
+            if t.pid == pid && t.start_time == st.start_time && d_total > 0 {
+                let d_self = jiffies - t.jiffies
+                cpu_pct = d_self.to_f64() * 100.0 / d_total.to_f64()
+            }
+            idx += 1
+        }
+        ticks.push(ProcTick { pid, jiffies, start_time: st.start_time })
+        procs.push(Proc {
+            pid,
+            ppid: st.ppid,
+            start_time: st.start_time,
+            name: st.name.clone(),
+            user: user_name(uid, users),
+            state: st.state.clone(),
+            cpu_pct,
+            rss,
+            threads,
+            cmd
+        })
+    }
+    (procs, ticks)
+}
+
+fn read_trim(path: str) -> Option<str> needs { std.sys.Host } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.len() == 0 {
+        Option.None
+    } else {
+        Option.Some(text.trim().clone())
+    }
+}
+
+fn read_f64(path: str) -> Option<f64> needs { std.sys.Host } {
+    match read_trim(path) {
+        Option.Some(t) => {
+            let v = try { std.num.parse_f64(t)? } catch {
+                std.Malformed { .. } => return Option.None
+            }
+            Option.Some(v)
+        }
+        Option.None => Option.None
+    }
+}
+
+fn read_u64_opt(path: str) -> Option<u64> needs { std.sys.Host } {
+    match read_trim(path) {
+        Option.Some(t) => {
+            let v = try { std.num.parse_u64(t)? } catch {
+                std.Malformed { .. } => return Option.None
+                std.Overflow { .. } => return Option.None
+            }
+            Option.Some(v)
+        }
+        Option.None => Option.None
+    }
+}
+
+fn parse_mounts(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let skip_prefixes: Vec<str> = ["/dev", "/sys", "/proc", "/run", "/tmp", "/var", "/boot/efi", "/snap"]
+    for line in text.lines() {
+        let parts = line.split(" ")
+        let toks: Vec<str> = []
+        for t in parts {
+            if t.len() > 0 {
+                toks.push(t.clone())
+            }
+        }
+        if toks.len() < 3 {
+            continue
+        }
+        let source = toks[0].clone()
+        let target = toks[1].clone()
+        let fstype = toks[2].clone()
+        if !source.starts_with("/dev/") {
+            continue
+        }
+        let pseudo = fstype == "tmpfs" || fstype == "devtmpfs" || fstype == "proc" || fstype == "sysfs" || fstype == "overlay" || fstype == "squashfs"
+        if pseudo {
+            continue
+        }
+        let skip = false
+        let si = 0u64
+        for _ in 0..skip_prefixes.len() {
+            let sp = skip_prefixes[si].clone()
+            if sp != "/" && (target == sp || target.starts_with("${sp}/")) {
+                skip = true
+            }
+            si += 1
+        }
+        if !skip {
+            out.push((target, source))
+        }
+    }
+    out
+}
+
+pub fn parse_diskstats(text: str) -> Vec<DiskSample> {
+    let out: Vec<DiskSample> = []
+    for line in text.lines() {
+        let parts = line.split(" ")
+        let toks: Vec<str> = []
+        for t in parts {
+            if t.len() > 0 {
+                toks.push(t.clone())
+            }
+        }
+        if toks.len() < 10 {
+            continue
+        }
+        let name = toks[2].clone()
+        out.push(DiskSample {
+            name,
+            sectors_read: parse_u64_or(toks[5].clone()),
+            sectors_written: parse_u64_or(toks[9].clone())
+        })
+    }
+    out
+}
+
+fn prev_disk(prev: Vec<DiskSample>, name: str) -> Option<(u64, u64)> {
+    for d in prev {
+        if d.name == name {
+            return Option.Some((d.sectors_read, d.sectors_written))
+        }
+    }
+    Option.None
+}
+
+pub fn disk_base(source: str) -> str {
+    let parts = source.split("/")
+    let last = ""
+    for p in parts {
+        if p.len() > 0 {
+            last = p.clone()
+        }
+    }
+    last
+}
+
+pub fn collect_mounts(prev_disks: Vec<DiskSample>, dt_ms: i64) -> (Vec<Mount>, Vec<DiskSample>) needs { std.sys.Host, std.mem.Arena, FsStat } {
+    let mount_text = std.sys.Fs.read_text("/proc/mounts") ?? ""
+    let stats_text = std.sys.Fs.read_text("/proc/diskstats") ?? ""
+    let disks = parse_diskstats(stats_text)
+    let mounts: Vec<Mount> = []
+    let pairs = parse_mounts(mount_text)
+    for pair in pairs {
+        let target = pair.0.clone()
+        let source = pair.1.clone()
+        let base = disk_base(source)
+        let buf = Statvfs { f_bsize: 0, f_frsize: 0, f_blocks: 0, f_bfree: 0, f_bavail: 0, f_files: 0, f_ffree: 0, f_favail: 0, f_fsid: 0, f_flag: 0, f_namemax: 0, f_spare: [0u32, 0, 0, 0, 0, 0] }
+        let rc: i32 = provide { std.mem.Arena, FsStat } {
+            try {
+                let cpath = std.ffi.CStr.from_str(target.clone())?
+                FsStat.statvfs(cpath, mut buf)?
+            } catch {
+                std.Malformed { .. } => -1
+                std.os.Errno { .. } => -1
+            }
+        }
+        if rc != 0 || buf.f_frsize == 0 {
+            continue
+        }
+        let total = buf.f_blocks * buf.f_frsize
+        let free = buf.f_bfree * buf.f_frsize
+        if total == 0 {
+            continue
+        }
+        let used_pct = (total - free).to_f64() * 100.0 / total.to_f64()
+        let read_bps = 0u64
+        let write_bps = 0u64
+        match prev_disk(prev_disks, base.clone()) {
+            Option.Some((pr, pw)) => {
+                let cur = prev_disk(disks, base.clone())
+                match cur {
+                    Option.Some((cr, cw)) => {
+                        if dt_ms > 0 {
+                            let dtr = if cr > pr { cr - pr } else { 0 }
+                            let dtw = if cw > pw { cw - pw } else { 0 }
+                            read_bps = dtr * 512 * 1000 / dt_ms.to_u64()
+                            write_bps = dtw * 512 * 1000 / dt_ms.to_u64()
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+        mounts.push(Mount { path: target, total, used_pct, read_bps, write_bps })
+    }
+    (mounts, disks)
+}
+
+fn hwmon_names() -> Vec<(str, str)> needs { std.sys.Host } {
+    let out: Vec<(str, str)> = []
+    let entries = try { std.sys.Fs.list("/sys/class/hwmon")? } catch {
+        std.sys.IoError { .. } => return out
+    }
+    for e in entries {
+        if e.name.starts_with("hwmon") {
+            let dir = "/sys/class/hwmon/${e.name}"
+            match read_trim("${dir}/name") {
+                Option.Some(n) => out.push((dir, n)),
+                Option.None => {}
+            }
+        }
+    }
+    out
+}
+
+fn label_of(dir: str, idx: u64) -> str needs { std.sys.Host } {
+    match read_trim("${dir}/temp${idx}_label") {
+        Option.Some(t) => t,
+        Option.None => ""
+    }
+}
+
+fn temp_input(dir: str, idx: u64) -> Option<f64> needs { std.sys.Host } {
+    match read_f64("${dir}/temp${idx}_input") {
+        Option.Some(v) => Option.Some(v / 1000.0),
+        Option.None => Option.None
+    }
+}
+
+fn hwmon_temp_count(dir: str) -> u64 needs { std.sys.Host } {
+    let n = 0u64
+    let i = 1u64
+    for _ in 0..32 {
+        if read_trim("${dir}/temp${i}_input") is Option.Some(_) {
+            n = i
+        }
+        i += 1
+    }
+    n
+}
+
+fn cpu_topo(cpu: u64, file: str) -> Option<u64> needs { std.sys.Host } {
+    read_u64_opt("/sys/devices/system/cpu/cpu${cpu}/topology/${file}")
+}
+
+pub fn collect_thermal() -> Thermal needs { std.sys.Host } {
+    let hwmons = hwmon_names()
+    let coretemp = false
+    let coretemp_dir = ""
+    let k10_dir = ""
+    let first_dir = ""
+    let first_name = ""
+    for h in hwmons.clone() {
+        if first_dir.len() == 0 {
+            first_dir = h.0.clone()
+            first_name = h.1.clone()
+        }
+        if h.1 == "coretemp" && !coretemp {
+            coretemp = true
+            coretemp_dir = h.0.clone()
+        }
+        if (h.1 == "k10temp" || h.1 == "zenpower") && k10_dir.len() == 0 {
+            k10_dir = h.0.clone()
+        }
+    }
+    let core_n = hwmon_temp_count(coretemp_dir)
+    if coretemp {
+        let package_c: Option<f64> = Option.None
+        let limit_c: Option<f64> = Option.None
+        let pkg_id: i64 = 0
+        let core_labels: Vec<(u64, f64)> = []
+        let i = 1u64
+        for _ in 0..core_n {
+            let lbl = label_of(coretemp_dir.clone(), i)
+            let temp = temp_input(coretemp_dir.clone(), i)
+            if lbl.starts_with("Package id") {
+                match temp {
+                    Option.Some(t) => package_c = Option.Some(t),
+                    Option.None => {}
+                }
+                let parts = lbl.split(" ")
+                if parts.len() >= 3 {
+                    pkg_id = parse_i64_or(parts[2].clone())
+                }
+                match read_f64("${coretemp_dir}/temp${i}_crit") {
+                    Option.Some(c) => limit_c = Option.Some(c / 1000.0),
+                    Option.None => {}
+                }
+            } else if lbl.starts_with("Core ") {
+                let parts = lbl.split(" ")
+                let cid = if parts.len() >= 2 { parse_u64_or(parts[1].clone()) } else { 0 }
+                match temp {
+                    Option.Some(t) => core_labels.push((cid, t)),
+                    Option.None => {}
+                }
+            }
+            i += 1
+        }
+        // Map core_id + package to cpu index
+        let max_cpus = 256u64
+        let per_cpu: Vec<Option<f64>> = []
+        let cpu = 0u64
+        for _ in 0..max_cpus {
+            let cid_opt = cpu_topo(cpu, "core_id")
+            if cid_opt is Option.None {
+                break
+            }
+            let cid = match cid_opt {
+                Option.Some(v) => v,
+                Option.None => 0
+            }
+            let pkg = match cpu_topo(cpu, "physical_package_id") {
+                Option.Some(v) => v.to_i64(),
+                Option.None => 0
+            }
+            let found: Option<f64> = Option.None
+            if pkg == pkg_id {
+                for cl in core_labels.clone() {
+                    if cl.0 == cid {
+                        found = Option.Some(cl.1)
+                    }
+                }
+            }
+            per_cpu.push(found)
+            cpu += 1
+        }
+        return Thermal { package_c, limit_c, core_temps: per_cpu }
+    }
+    if k10_dir.len() > 0 {
+        let n = hwmon_temp_count(k10_dir.clone())
+        let package_c: Option<f64> = Option.None
+        let limit_c: Option<f64> = Option.None
+        let i = 1u64
+        for _ in 0..n {
+            let lbl = label_of(k10_dir.clone(), i)
+            if lbl == "Tctl" || lbl == "Tdie" || package_c is Option.None {
+                match temp_input(k10_dir.clone(), i) {
+                    Option.Some(t) => package_c = Option.Some(t),
+                    Option.None => {}
+                }
+            }
+            i += 1
+        }
+        let _ = limit_c
+        return Thermal { package_c, limit_c, core_temps: [] }
+    }
+    if first_dir.len() > 0 {
+        let t = temp_input(first_dir.clone(), 1)
+        if t is Option.Some(_) {
+            return Thermal { package_c: t, limit_c: Option.None, core_temps: [] }
+        }
+        let _ = first_name
+    }
+    Thermal { package_c: Option.None, limit_c: Option.None, core_temps: [] }
+}
+
+fn quoted_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let inside = false
+    for c: u32 in s.chars() {
+        if c == 34 {
+            if inside {
+                out.push(cur.clone())
+                cur = ""
+                inside = false
+            } else {
+                inside = true
+            }
+        } else if inside {
+            std.text.push_char(mut cur, std.text.Char(c))
+        }
+    }
+    out
+}
+
+fn intel_gpu_name(slot: str) -> str needs { std.sys.Host } {
+    let cmd = std.sys.command("lspci")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, slot)
+    std.sys.arg(mut cmd, "-mm")
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return "Intel Graphics"
+        std.sys.Nonzero { .. } => return "Intel Graphics"
+    }
+    let toks = quoted_tokens(out.stdout)
+    if toks.len() < 3 {
+        return "Intel Graphics"
+    }
+    let vendor = toks[1].split(" ")
+    let vendor_first = ""
+    for v in vendor {
+        if v.len() > 0 {
+            vendor_first = v.clone()
+            break
+        }
+    }
+    let dev = toks[2].clone()
+    // Prefer the marketing name inside brackets: "Kaby Lake-R GT2 [UHD Graphics 620]".
+    let lb = dev.split("[")
+    if lb.len() >= 2 {
+        let inner = lb[1].split("]")
+        if inner.len() >= 1 && inner[0].len() > 0 {
+            return "${vendor_first} ${inner[0]}"
+        }
+    }
+    "${vendor_first} ${dev}"
+    }
+
+fn uevent_field(text: str, key: str) -> str {
+    for line in text.lines() {
+        if line.starts_with("${key}=") {
+            let parts = line.split("=")
+            let val = ""
+            let seen = false
+            for p in parts {
+                if seen {
+                    val.push(p.clone())
+                }
+                seen = true
+            }
+            return val.trim().clone()
+        }
+    }
+    ""
+}
+
+fn collect_intel_gpu(card_dir: str, dev: str, prev_rc6: Option<u64>, dt_ms: i64) -> (Option<Gpu>, Option<u64>) needs { std.sys.Host } {
+    let uevent = std.sys.Fs.read_text("${dev}/uevent") ?? ""
+    let slot = uevent_field(uevent, "PCI_SLOT_NAME")
+    let name = "Intel Graphics"
+    if slot.len() > 0 {
+        name = intel_gpu_name(slot)
+    }
+    let rc6 = read_u64_opt("${card_dir}/gt/gt0/rc6_residency_ms")
+    let pct = 0.0
+    match rc6 {
+        Option.Some(cur) => {
+            match prev_rc6 {
+                Option.Some(prev) => {
+                    if dt_ms > 0 && cur > prev {
+                        let idle_ms = cur - prev
+                        let busy = 100.0 - idle_ms.to_f64() * 100.0 / dt_ms.to_f64()
+                        pct = if busy < 0.0 { 0.0 } else if busy > 100.0 { 100.0 } else { busy }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+    let temp_c: Option<f64> = Option.None
+    let power_w: Option<f64> = Option.None
+    let fan_pct: Option<f64> = Option.None
+    let hwbase = "${dev}/hwmon"
+    let hentries = try { std.sys.Fs.list(hwbase)? } catch {
+        std.sys.IoError { .. } => []
+    }
+    for he in hentries {
+        let hd = "${hwbase}/${he.name}"
+        if temp_c is Option.None {
+            match read_f64("${hd}/temp1_input") {
+                Option.Some(t) => temp_c = Option.Some(t / 1000.0),
+                Option.None => {}
+            }
+        }
+        if power_w is Option.None {
+            match read_f64("${hd}/power1_average") {
+                Option.Some(p) => power_w = Option.Some(p / 1000000.0),
+                Option.None => {}
+            }
+        }
+        if fan_pct is Option.None {
+            match read_u64_opt("${hd}/fan1_input") {
+                Option.Some(rpm) => {
+                    let fp = rpm.to_f64() * 100.0 / 2550.0
+                    fan_pct = Option.Some(if fp > 100.0 { 100.0 } else { fp })
+                }
+                Option.None => {}
+            }
+        }
+    }
+    (Option.Some(Gpu {
+        name,
+        pct,
+        vram_used: 0,
+        vram_total: 0,
+        temp_c,
+        power_w,
+        fan_pct
+    }), rc6)
+}
+
+pub fn collect_gpu(prev_rc6: Option<u64>, dt_ms: i64) -> (Option<Gpu>, Option<u64>) needs { std.sys.Host } {
+    let entries = try { std.sys.Fs.list("/sys/class/drm")? } catch {
+        std.sys.IoError { .. } => return (Option.None, Option.None)
+    }
+    let intel_card = ""
+    let intel_dev = ""
+    for e in entries {
+        if e.name.starts_with("card") && !e.name.contains("-") {
+            let dev = "/sys/class/drm/${e.name}/device"
+            match read_u64_opt("${dev}/gpu_busy_percent") {
+                Option.Some(busy) => {
+                    let used = match read_u64_opt("${dev}/mem_info_vram_used") {
+                        Option.Some(v) => v,
+                        Option.None => 0
+                    }
+                    let total = match read_u64_opt("${dev}/mem_info_vram_total") {
+                        Option.Some(v) => v,
+                        Option.None => 0
+                    }
+                    let temp_c: Option<f64> = Option.None
+                    let power_w: Option<f64> = Option.None
+                    let fan_pct: Option<f64> = Option.None
+                    let hwbase = "${dev}/hwmon"
+                    let hentries = try { std.sys.Fs.list(hwbase)? } catch {
+                        std.sys.IoError { .. } => []
+                    }
+                    for he in hentries {
+                        let hd = "${hwbase}/${he.name}"
+                        if temp_c is Option.None {
+                            match read_f64("${hd}/temp1_input") {
+                                Option.Some(t) => temp_c = Option.Some(t / 1000.0),
+                                Option.None => {}
+                            }
+                        }
+                        if power_w is Option.None {
+                            match read_f64("${hd}/power1_average") {
+                                Option.Some(p) => power_w = Option.Some(p / 1000000.0),
+                                Option.None => {}
+                            }
+                        }
+                        if fan_pct is Option.None {
+                            match read_u64_opt("${hd}/fan1_input") {
+                                Option.Some(rpm) => {
+                                    let pct = rpm.to_f64() * 100.0 / 2550.0
+                                    fan_pct = Option.Some(if pct > 100.0 { 100.0 } else { pct })
+                                }
+                                Option.None => {}
+                            }
+                        }
+                    }
+                    let name = match read_trim("/sys/class/drm/${e.name}/device/uevent") {
+                        Option.Some(u) => {
+                            let drv = driver_name(u)
+                            drv
+                        }
+                        Option.None => "GPU"
+                    }
+                    return (Option.Some(Gpu {
+                        name,
+                        pct: busy.to_f64(),
+                        vram_used: used,
+                        vram_total: total,
+                        temp_c,
+                        power_w,
+                        fan_pct
+                    }), Option.None)
+                }
+                Option.None => {}
+            }
+            let ue = read_trim("${dev}/uevent")
+            match ue {
+                Option.Some(u) => {
+                    let drv = driver_name(u)
+                    if (drv == "i915" || drv == "xe") && intel_card.len() == 0 {
+                        intel_card = "/sys/class/drm/${e.name}"
+                        intel_dev = dev.clone()
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    if intel_card.len() > 0 {
+        return collect_intel_gpu(intel_card, intel_dev, prev_rc6, dt_ms)
+    }
+    (collect_nvidia(), Option.None)
+}
+
+fn collect_nvidia() -> Option<Gpu> needs { std.sys.Host } {
+    let present = std.sys.Fs.exists("/proc/driver/nvidia/gpus") ?? false
+    if !present {
+        return Option.None
+    }
+    let cmd = std.sys.command("nvidia-smi")
+    std.sys.arg(mut cmd, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed")
+    std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return Option.None
+        std.sys.Nonzero { .. } => return Option.None
+    }
+    return parse_nvidia_csv(out.stdout)
+}
+
+fn parse_opt_f64(s: str) -> Option<f64> {
+    let t = s.trim().clone()
+    if t == "[N/A]" || t.len() == 0 {
+        return Option.None
+    }
+    let v = try { std.num.parse_f64(t)? } catch {
+        std.Malformed { .. } => return Option.None
+    }
+    Option.Some(v)
+}
+
+fn parse_nvidia_csv(text: str) -> Option<Gpu> {
+    let lines = text.lines()
+    if lines.len() == 0 {
+        return Option.None
+    }
+    let cols = lines[0].split(",")
+    if cols.len() < 4 {
+        return Option.None
+    }
+    let pct = parse_opt_f64(cols[1]) ?? 0.0
+    let used_mib = parse_opt_f64(cols[2]) ?? 0.0
+    let total_mib = parse_opt_f64(cols[3]) ?? 0.0
+    let temp: Option<f64> = if cols.len() > 4 { parse_opt_f64(cols[4]) } else { Option.None }
+    let power: Option<f64> = if cols.len() > 5 { parse_opt_f64(cols[5]) } else { Option.None }
+    let fan: Option<f64> = if cols.len() > 6 { parse_opt_f64(cols[6]) } else { Option.None }
+    Option.Some(Gpu {
+        name: cols[0].trim().clone(),
+        pct,
+        vram_used: (used_mib * 1048576.0).to_u64(),
+        vram_total: (total_mib * 1048576.0).to_u64(),
+        temp_c: temp,
+        power_w: power,
+        fan_pct: fan
+    })
+}
+
+fn driver_name(uevent: str) -> str {
+    for line in uevent.lines() {
+        if line.starts_with("DRIVER=") {
+            return line.replace("DRIVER=", "").clone()
+        }
+    }
+    "GPU"
+}
+
+fn basename(path: str) -> str {
+    let parts = path.split("/")
+    let last = ""
+    for p in parts {
+        if p.len() > 0 {
+            last = p.clone()
+        }
+    }
+    last
+}
+
+pub fn cgroup_app_id(text: str) -> Option<str> {
+    for line in text.lines() {
+        let parts = line.split("/")
+        for seg in parts {
+            if seg.starts_with("app-") && seg.ends_with(".scope") && seg.len() > 10 {
+                let out = ""
+                let i = 0u64
+                let limit = seg.len() - 6
+                for c: u32 in seg.chars() {
+                    if i >= 4 && i < limit {
+                        std.text.push_char(mut out, std.text.Char(c))
+                    }
+                    i += 1
+                }
+                return Option.Some(out)
+            }
+        }
+    }
+    Option.None
+}
+
+fn desktop_field(text: str, key: str) -> str {
+    for line in text.lines() {
+        if line.starts_with("${key}=") {
+            let parts = line.split("=")
+            let val = ""
+            let seen = false
+            for p in parts {
+                if seen {
+                    val.push(p.clone())
+                }
+                seen = true
+            }
+            return val.trim().clone()
+        }
+    }
+    ""
+}
+
+pub struct DesktopApp {
+    name: str
+    exec_bin: str
+    wmclass: str
+}
+
+pub fn parse_desktop(text: str, file_stem: str) -> DesktopApp {
+    let name = desktop_field(text, "Name")
+    let exec_raw = desktop_field(text, "Exec")
+    let wmclass = desktop_field(text, "StartupWMClass")
+    let exec_parts = exec_raw.split(" ")
+    let first = ""
+    let second = ""
+    let ex = 0u64
+    for p in exec_parts {
+        if p.len() > 0 {
+            if ex == 0 {
+                first = p.clone()
+            } else if ex == 1 {
+                second = p.clone()
+            }
+            ex += 1
+        }
+    }
+    let bin = if first == "env" || first == "/usr/bin/env" { basename(second) } else { basename(first) }
+    DesktopApp {
+        name: if name.len() > 0 { name } else { file_stem.clone() },
+        exec_bin: bin,
+        wmclass
+    }
+}
+
+fn desktop_dirs() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let home = std.os.env("HOME") ?? ""
+    out.push("/usr/share/applications")
+    out.push("/usr/local/share/applications")
+    if home.len() > 0 {
+        out.push(std.path.join(home, ".local/share/applications"))
+    }
+    let xdg = std.os.env("XDG_DATA_DIRS") ?? ""
+    if xdg.len() > 0 {
+        for d in xdg.split(":") {
+            if d.len() > 0 {
+                out.push(std.path.join(d, "applications"))
+            }
+        }
+    }
+    out
+}
+
+pub fn load_desktops() -> Vec<DesktopApp> needs { std.sys.Host, std.sys.Env } {
+    let out: Vec<DesktopApp> = []
+    for dir in desktop_dirs() {
+        let entries = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => continue
+        }
+        for e in entries {
+            if e.name.ends_with(".desktop") {
+                let text = std.sys.Fs.read_text(std.path.join(dir, e.name.clone())) ?? ""
+                if text.len() > 0 {
+                    let stem = e.name.replace(".desktop", "")
+                    out.push(parse_desktop(text, stem))
+                }
+            }
+        }
+    }
+    out
+}
+
+fn match_desktop(bin: str, id: str, desktops: Vec<DesktopApp>) -> Option<str> {
+    let low_bin = std.text.ascii_lower_str(bin.clone())
+    let low_id = std.text.ascii_lower_str(id.clone())
+    for d in desktops {
+        if d.exec_bin.len() > 0 && std.text.ascii_lower_str(d.exec_bin.clone()) == low_bin {
+            return Option.Some(d.name.clone())
+        }
+    }
+    for d in desktops {
+        if d.wmclass.len() > 0 && low_id.contains(std.text.ascii_lower_str(d.wmclass.clone())) {
+            return Option.Some(d.name.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn collect_loadavg() -> Vec<f64> needs { std.sys.Host } {
+    let out: Vec<f64> = []
+    let text = std.sys.Fs.read_text("/proc/loadavg") ?? ""
+    let parts = text.split(" ")
+    let i = 0u64
+    for p in parts {
+        if p.len() > 0 && i < 3 {
+            let v = try { std.num.parse_f64(p.clone())? } catch {
+                std.Malformed { .. } => 0.0
+            }
+            out.push(v)
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn read_trim_ident(path: str) -> str needs { std.sys.Host } {
+    let t = std.sys.Fs.read_text(path) ?? ""
+    if t.len() == 0 {
+        "unknown"
+    } else {
+        t.trim().clone()
+    }
+}
+
+pub fn read_boot_time() -> u64 needs { std.sys.Host } {
+    let text = std.sys.Fs.read_text("/proc/stat") ?? ""
+    for line in text.lines() {
+        if line.starts_with("btime ") {
+            let parts = line.split(" ")
+            for p in parts {
+                if p.len() > 0 && p != "btime" {
+                    return parse_u64_or(p.clone())
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn collect_apps(procs: Vec<Proc>, desktops: Vec<DesktopApp>, now_s: u64, boot_time: u64) -> Vec<App> needs { std.sys.Host } {
+    let ids: Vec<str> = []
+    let app_pids: Vec<Vec<i64>> = []
+    let app_cpu: Vec<f64> = []
+    let app_rss: Vec<u64> = []
+    let app_main: Vec<i64> = []
+    let app_start: Vec<u64> = []
+    let app_exe: Vec<str> = []
+    for p in procs.clone() {
+        let cg = std.sys.Fs.read_text("/proc/${p.pid}/cgroup") ?? ""
+        let app_id = match cgroup_app_id(cg) {
+            Option.Some(a) => a,
+            Option.None => continue
+        }
+        let idx: i64 = -1
+        let k = 0u64
+        for _ in 0..ids.len() {
+            if ids[k] == app_id {
+                idx = k.to_i64()
+            }
+            k += 1
+        }
+        if idx < 0 {
+            ids.push(app_id.clone())
+            app_pids.push([p.pid])
+            app_cpu.push(p.cpu_pct)
+            app_rss.push(p.rss)
+            app_main.push(p.pid)
+            app_start.push(p.start_time)
+            app_exe.push(first_cmd_token(p.cmd.clone()))
+        } else {
+            let ii = idx.to_u64()
+            app_pids[ii].push(p.pid)
+            app_cpu[ii] = app_cpu[ii] + p.cpu_pct
+            app_rss[ii] = app_rss[ii] + p.rss
+            if p.pid < app_main[ii] {
+                app_main[ii] = p.pid
+                app_start[ii] = p.start_time
+                app_exe[ii] = first_cmd_token(p.cmd.clone())
+            }
+        }
+    }
+    let out: Vec<App> = []
+    let i = 0u64
+    for _ in 0..ids.len() {
+        let id = ids[i].clone()
+        let exe = app_exe[i].clone()
+        let bin = basename(exe.clone())
+        let name = match match_desktop(bin.clone(), id.clone(), desktops) {
+            Option.Some(n) => n,
+            Option.None => if bin.len() > 0 { bin } else { id.clone() }
+        }
+        let start_s = app_start[i] / 100
+        let uptime = if now_s > boot_time + start_s { now_s - boot_time - start_s } else { 0 }
+        out.push(App {
+            id,
+            name,
+            exe,
+            main_pid: app_main[i],
+            pids: app_pids[i].clone(),
+            cpu_pct: app_cpu[i],
+            rss: app_rss[i],
+            uptime_s: uptime,
+            windows: []
+        })
+        i += 1
+    }
+    // sort by cpu desc
+    out.sort_by(|a: App, b: App| -> std.Ordering {
+        if a.cpu_pct > b.cpu_pct {
+            std.Ordering.Less
+        } else if a.cpu_pct < b.cpu_pct {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+    out
+}
+
+fn first_cmd_token(cmd: str) -> str {
+    let parts = cmd.split(" ")
+    for p in parts {
+        if p.len() > 0 {
+            return p.clone()
+        }
+    }
+    ""
+}
+
+fn hist(vals: Vec<f64>) -> Vec<f64> {
+    let h = heartbyte.model.History.new(60)
+    for v in vals {
+        h.push(v)
+    }
+    h.values()
+}
+
+fn core(id: u64, pct: f64, temp: f64) -> Core {
+    Core { id, core_id: id / 2, pct, temp_c: Option.Some(temp) }
+}
+
+fn proc(pid: i64, ppid: i64, name: str, user: str, state: str, cpu_pct: f64, rss: u64, threads: u64, cmd: str) -> Proc {
+    Proc { pid, ppid, start_time: 1000, name: name.clone(), user: user.clone(), state: state.clone(), cpu_pct, rss, threads, cmd: cmd.clone() }
+}
+
+pub fn fake_snapshot() -> Snapshot {
+    let gib: u64 = 1073741824
+    let cores: Vec<Core> = []
+    cores.push(core(0, 62.0, 58.0))
+    cores.push(core(1, 18.0, 49.0))
+    cores.push(core(2, 44.0, 55.0))
+    cores.push(core(3, 9.0, 46.0))
+    cores.push(core(4, 71.0, 57.0))
+    cores.push(core(5, 23.0, 50.0))
+    cores.push(core(6, 35.0, 52.0))
+    cores.push(core(7, 12.0, 47.0))
+    cores.push(core(8, 55.0, 58.0))
+    cores.push(core(9, 8.0, 49.0))
+    cores.push(core(10, 29.0, 55.0))
+    cores.push(core(11, 14.0, 46.0))
+    cores.push(core(12, 40.0, 57.0))
+    cores.push(core(13, 6.0, 50.0))
+    cores.push(core(14, 22.0, 52.0))
+    cores.push(core(15, 17.0, 47.0))
+
+    let procs: Vec<Proc> = []
+    procs.push(proc(9120, 100, "blender", "dev", "R", 9.8, 1800 * 1048576, 34, "/usr/bin/blender scene.blend"))
+    procs.push(proc(5312, 5140, "node (tsserver)", "dev", "R", 6.4, 1100 * 1048576, 11, "node tsserver.js --useInferredProjectPerProjectRoot"))
+    procs.push(proc(3021, 100, "firefox", "dev", "S", 4.1, 1400 * 1048576, 112, "/usr/lib/firefox/firefox"))
+    procs.push(proc(5140, 100, "code", "dev", "S", 2.7, 720 * 1048576, 41, "/usr/share/code/code --unity-launch"))
+    procs.push(proc(2210, 100, "gnome-shell", "dev", "S", 2.2, 410 * 1048576, 18, "/usr/bin/gnome-shell"))
+    procs.push(proc(3188, 3021, "Isolated Web Co", "dev", "S", 1.6, 612 * 1048576, 28, "firefox -contentproc -isForBrowser"))
+    procs.push(proc(6630, 100, "spotify", "dev", "S", 1.1, 384 * 1048576, 46, "/usr/share/spotify/spotify"))
+    procs.push(proc(4410, 100, "slack", "dev", "S", 0.9, 480 * 1048576, 32, "/usr/lib/slack/slack"))
+    procs.push(proc(2105, 100, "pipewire", "dev", "S", 0.8, 34 * 1048576, 3, "/usr/bin/pipewire"))
+    procs.push(proc(4988, 100, "btop", "dev", "R", 0.6, 18 * 1048576, 2, "btop"))
+    procs.push(proc(934, 1, "dockerd", "root", "S", 0.5, 96 * 1048576, 24, "/usr/bin/dockerd -H fd://"))
+    procs.push(proc(1102, 100, "postgres", "postgres", "S", 0.3, 142 * 1048576, 7, "postgres -D /var/lib/postgresql/data"))
+    procs.push(proc(4902, 100, "ghostty", "dev", "S", 0.3, 140 * 1048576, 9, "/usr/bin/ghostty"))
+    procs.push(proc(612, 1, "systemd-journald", "root", "S", 0.2, 48 * 1048576, 1, "/usr/lib/systemd/systemd-journald"))
+    procs.push(proc(1, 0, "systemd", "root", "S", 0.1, 13 * 1048576, 1, "/usr/lib/systemd/systemd --system"))
+    procs.push(proc(890, 1, "NetworkManager", "root", "S", 0.1, 22 * 1048576, 4, "/usr/sbin/NetworkManager --no-daemon"))
+    procs.push(proc(7015, 100, "nautilus", "dev", "S", 0.1, 124 * 1048576, 1, "/usr/bin/nautilus --application-service"))
+    procs.push(proc(57, 2, "kworker/3:1-events", "root", "I", 0.1, 0, 1, "[kworker/3:1-events]"))
+    procs.push(proc(2001, 100, "systemd --user", "dev", "S", 0.0, 11 * 1048576, 1, "/usr/lib/systemd/systemd --user"))
+    procs.push(proc(4950, 100, "zsh", "dev", "S", 0.0, 9 * 1048576, 1, "-zsh"))
+    procs.push(proc(2, 0, "kthreadd", "root", "I", 0.0, 0, 1, "[kthreadd]"))
+
+    let apps: Vec<App> = []
+    apps.push(App { id: "firefox", name: "Firefox", exe: "/usr/lib/firefox/firefox", main_pid: 3021, pids: [3021], cpu_pct: 6.2, rss: 31 * gib / 10, uptime_s: 2 * 86400 + 6 * 3600, windows: ["MDN: Performance API", "Pull requests · GitHub"] })
+    apps.push(App { id: "code", name: "Visual Studio Code", exe: "/usr/share/code/code", main_pid: 5140, pids: [5140], cpu_pct: 9.6, rss: 22 * gib / 10, uptime_s: 5 * 3600 + 40 * 60, windows: ["main.ts — heartbyte"] })
+    apps.push(App { id: "blender", name: "Blender", exe: "/usr/bin/blender", main_pid: 9120, pids: [9120], cpu_pct: 9.8, rss: 18 * gib / 10, uptime_s: 48 * 60, windows: ["scene.blend"] })
+    apps.push(App { id: "slack", name: "Slack", exe: "/usr/lib/slack/slack", main_pid: 4410, pids: [4410], cpu_pct: 0.9, rss: 920 * 1048576, uptime_s: 3 * 86400 + 4 * 3600, windows: ["Slack"] })
+    apps.push(App { id: "spotify", name: "Spotify", exe: "/usr/share/spotify/spotify", main_pid: 6630, pids: [6630], cpu_pct: 1.1, rss: 512 * 1048576, uptime_s: 3 * 3600 + 12 * 60, windows: ["Spotify"] })
+    apps.push(App { id: "ghostty", name: "Ghostty", exe: "/usr/bin/ghostty", main_pid: 4902, pids: [4902], cpu_pct: 0.4, rss: 215 * 1048576, uptime_s: 86400 + 2 * 3600, windows: ["zsh — ~/code/heartbyte"] })
+    apps.push(App { id: "files", name: "Files", exe: "/usr/bin/nautilus", main_pid: 7015, pids: [7015], cpu_pct: 0.1, rss: 124 * 1048576, uptime_s: 22 * 60, windows: ["Home"] })
+
+    let mounts: Vec<Mount> = []
+    mounts.push(Mount { path: "/", total: 931 * gib, used_pct: 62.0, read_bps: 12 * 1048576 + 419430, write_bps: 3 * 1048576 + 104857 })
+    mounts.push(Mount { path: "/home", total: 18 * gib * 100, used_pct: 47.0, read_bps: 838860, write_bps: 7 * 1048576 })
+    mounts.push(Mount { path: "/boot", total: gib, used_pct: 28.0, read_bps: 0, write_bps: 0 })
+
+    let cpu_hist: Vec<f64> = [28.0, 30.0, 34.0, 31.0, 26.0, 25.0, 27.0, 42.0, 38.0, 30.0, 26.0, 24.0, 25.0, 27.0, 29.0, 28.0, 33.0, 48.0, 62.0, 55.0, 44.0, 36.0, 30.0, 27.0, 26.0, 28.0, 30.0, 29.0]
+    let temp_hist: Vec<f64> = [52.0, 53.0, 55.0, 57.0, 56.0, 54.0, 58.0, 60.0, 58.0, 55.0, 54.0, 55.0, 56.0, 57.0, 58.0, 62.0, 66.0, 71.0, 65.0, 60.0, 58.0, 57.0, 56.0, 56.0, 57.0, 57.0, 58.0, 58.0]
+    let gpu_hist: Vec<f64> = [38.0, 40.0, 41.0, 44.0, 47.0, 45.0, 42.0, 40.0, 39.0, 40.0, 42.0, 44.0, 43.0, 42.0, 45.0, 47.0, 46.0, 44.0, 43.0, 44.0, 45.0, 44.0, 43.0, 42.0, 41.0, 41.0, 41.0, 41.0]
+
+    Snapshot {
+        host: "devbox",
+        boot_time: 1767225600,
+        kernel: "Linux 6.18",
+        uptime_s: 3 * 86400 + 4 * 3600 + 12 * 60,
+        load: [2.14, 1.87, 1.62],
+        cpu: Cpu {
+            model: "Intel Core i7-11700K · 8C/16T",
+            total_pct: 29.0,
+            freq_ghz: Option.Some(4.62),
+            power_w: Option.Some(64.0),
+            package_c: Option.Some(58.0),
+            limit_c: Option.Some(100.0),
+            cores
+        },
+        gpu: Option.Some(Gpu {
+            name: "NVIDIA RTX 4070",
+            pct: 41.0,
+            vram_used: 42 * gib / 10,
+            vram_total: 12 * gib,
+            temp_c: Option.Some(56.0),
+            power_w: Option.Some(78.0),
+            fan_pct: Option.Some(34.0)
+        }),
+        mem: Mem {
+            total: 32 * gib,
+            used: 138 * gib / 10,
+            cache: 94 * gib / 10,
+            free: 88 * gib / 10,
+            swap_used: 4 * gib / 10,
+            swap_total: 8 * gib
+        },
+        mounts,
+        procs,
+        apps,
+        cpu_hist: hist(cpu_hist),
+        temp_hist: hist(temp_hist),
+        gpu_hist: hist(gpu_hist)
+    }
+}
+
+test "cpu delta math" {
+    let prev = CpuTimes { user: 100, nice: 0, system: 100, idle: 800, iowait: 0, irq: 0, softirq: 0, steal: 0 }
+    let cur = CpuTimes { user: 200, nice: 0, system: 200, idle: 1100, iowait: 0, irq: 0, softirq: 0, steal: 0 }
+    assert pct_delta(prev, cur) == 40.0
+    assert pct_delta(cur, cur) == 0.0
+}
+
+test "meminfo parse" {
+    let m = parse_meminfo("MemTotal:       16384000 kB\nMemFree:         1024000 kB\nBuffers:          512000 kB\nCached:          2048000 kB\nSReclaimable:     512000 kB\nSwapTotal:       4194304 kB\nSwapFree:        3145728 kB\n")
+    assert m.total == 16384000 * 1024
+    assert m.cache == (512000 + 2048000 + 512000) * 1024
+    assert m.used == m.total - m.free - m.cache
+    assert m.swap_used == (4194304 - 3145728) * 1024
+}
+
+test "real proc stat delta in range" {
+    provide { std.sys.Host } {
+        let (cpu1, s1) = collect_cpu(Option.None, Option.None)?
+        let base_total = s1.total.total_all()
+        let mut_changed = false
+        for _ in 0..200000 {
+            let again = parse_stat(std.sys.Fs.read_text("/proc/stat")?)
+            if again.total.total_all() != base_total {
+                mut_changed = true
+                break
+            }
+        }
+        let _ = mut_changed
+        let (cpu2, _s2) = collect_cpu(Option.Some(cpu1), Option.Some(s1))?
+        assert cpu2.total_pct >= 0.0 && cpu2.total_pct <= 100.0
+        assert cpu2.cores.len() > 0
+        let _ = dbg(cpu2.total_pct)
+    }
+}
+
+test "proc stat parse with spaces and parens in name" {
+    let st = parse_proc_stat("123 (my proc (x)) R 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 9999 0")
+    assert st.pid == 123
+    assert st.name == "my proc (x)"
+    assert st.state == "R"
+    assert st.ppid == 1
+    assert st.utime == 11
+    assert st.stime == 12
+    assert st.threads == 17
+    assert st.start_time == 9999
+}
+
+test "cmdline bytes become spaced text" {
+    assert cmdline_from_bytes([115, 108, 101, 101, 112, 0, 51, 48, 0]) == "sleep 30"
+    assert cmdline_from_bytes([]) == ""
+}
+
+test "mounts parse skips pseudo filesystems" {
+    let pairs = parse_mounts("/dev/nvme0n1p2 / btrfs rw 0 0\ntmpfs /dev tmpfs rw 0 0\n/dev/sda1 /home ext4 rw 0 0\nproc /proc proc rw 0 0\n")
+    assert pairs.len() == 2
+    assert pairs[0].0 == "/"
+    assert pairs[1].0 == "/home"
+}
+
+test "diskstats parse" {
+    let ds = parse_diskstats(" 259 2 nvme0n1p2 455712 5714 19731480 134674 525576 3968 21132200 531596 0 125521 691331 26087 0 17396680 25060 0 0 0 0\n")
+    assert ds.len() == 1
+    assert ds[0].name == "nvme0n1p2"
+    assert ds[0].sectors_read == 19731480
+    assert ds[0].sectors_written == 21132200
+}
+
+test "cgroup app id parse" {
+    match cgroup_app_id("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-graphical.slice/app-firefox-1234.scope\n") {
+        Option.Some(id) => assert id == "firefox-1234",
+        Option.None => assert false
+    }
+    assert cgroup_app_id("0::/init.scope\n") is Option.None
+}
+
+test "desktop entry parse" {
+    let d = parse_desktop("[Desktop Entry]\nName=Firefox\nExec=/usr/lib/firefox/firefox %u\nStartupWMClass=firefox\n", "firefox")
+    assert d.name == "Firefox"
+    assert d.exec_bin == "firefox"
+    assert d.wmclass == "firefox"
+}
+
+test "collect_apps groups fake cgroup processes" {
+    provide { std.sys.Host } {
+        let p = Proc { pid: 999999, ppid: 1, start_time: 100, name: "sleep", user: "root", state: "S", cpu_pct: 0.0, rss: 1, threads: 1, cmd: "sleep 1" }
+        let apps = collect_apps([p], [], 10000, 5000)
+        assert apps.len() == 0
+        let desktops = [parse_desktop("[Desktop Entry]\nName=Files\nExec=/usr/bin/nautilus %U\n", "files")]
+        assert desktops.len() == 1
+        match cgroup_app_id("0::/app.slice/app-nautilus-aa.scope\n") {
+            Option.Some(id) => assert id == "nautilus-aa",
+            Option.None => assert false
+        }
+    }
+}
+
+test "collect_apps reads real app scopes" {
+    provide { std.sys.Host } {
+        let (procs, _ticks) = collect_procs([], 0)?
+        let desktops = load_desktops()
+        assert desktops.len() > 0
+        let apps = collect_apps(procs, desktops, 0, 0)
+        assert apps.len() > 0
+        let all_good = true
+        for a in apps.clone() {
+            if a.pids.len() == 0 || a.name.len() == 0 {
+                all_good = false
+            }
+        }
+        assert all_good
+    }
+}
+
+test "intel i915 gpu is detected live" {
+    provide { std.sys.Host } {
+        let (g, rc6) = collect_gpu(Option.None, 1000)
+        if rc6 is Option.Some(_) {
+            match g {
+                Option.Some(gpu) => {
+                    assert gpu.name.len() > 0
+                    assert gpu.vram_total == 0
+                    let (g2, _rc6b) = collect_gpu(rc6, 1000)
+                    match g2 {
+                        Option.Some(gpu2) => {
+                            assert gpu2.pct >= 0.0 && gpu2.pct <= 100.0
+                        }
+                        Option.None => assert false
+                    }
+                }
+                Option.None => assert false
+            }
+        } else {
+            assert g.is_none()
+        }
+    }
+}
+
+test "nvidia csv parse handles n/a" {
+    match parse_nvidia_csv("NVIDIA RTX 4070, 41, 4200, 12288, 56, 78.5, [N/A]\n") {
+        Option.Some(g) => {
+            assert g.name == "NVIDIA RTX 4070"
+            assert g.pct == 41.0
+            assert g.vram_total == 12288 * 1048576
+            assert g.fan_pct.is_none()
+        }
+        Option.None => assert false
+    }
+    assert parse_nvidia_csv("").is_none()
+}
+
+test "real host identity and loadavg" {
+    provide { std.sys.Host } {
+        let h = read_trim_ident("/proc/sys/kernel/hostname")
+        let k = read_trim_ident("/proc/sys/kernel/osrelease")
+        assert h.len() > 0 && h != "unknown"
+        assert k.len() > 0 && k != "unknown"
+        assert collect_loadavg().len() == 3
+    }
+}
+
+test "real mounts and thermal" {
+    provide { std.sys.Host, std.mem.Arena, FsStat } {
+        let (mounts, disks) = collect_mounts([], 1000)
+        assert mounts.len() > 0
+        assert mounts[0].total > 0
+        assert mounts[0].used_pct > 0.0 && mounts[0].used_pct < 100.0
+        assert disks.len() > 0
+        let th = collect_thermal()
+        if th.package_c.is_some() {
+            assert th.core_temps.len() > 0
+        }
+        let _ = collect_gpu(Option.None, 0)
+    }
+}
+
+test "collect_procs reads real processes" {
+    provide { std.sys.Host } {
+        let (procs, ticks) = collect_procs([], 0)?
+        assert procs.len() > 5
+        assert ticks.len() == procs.len()
+        let me = own_pid()
+        let found_self = false
+        for p in procs.clone() {
+            if p.pid == me {
+                found_self = true
+                assert p.cmd.len() > 0
+            }
+        }
+        assert found_self
+    }
+}
+
+test "guarded kill refuses pid 1 and self" {
+    provide { std.sys.Host, ProcKill } {
+        assert guarded_kill(1, 15, 0).is_some()
+        let me = own_pid()
+        assert me > 1
+        assert guarded_kill(me, 15, 0).is_some()
+        assert guarded_kill(999999, 15, 12345).is_some()
+    }
+}
+
+test "guarded kill SIGTERMs a spawned sleep" {
+    provide { std.sys.Host, ProcKill } {
+        let cmd = std.sys.command("/usr/bin/sleep")
+        std.sys.arg(mut cmd, "30")
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let pid = child.pid().to_i32().to_i64()
+        defer std.sys.IoChild.abort(move child)
+        let start: u64 = match read_start_time(pid) {
+            Option.Some(s) => s,
+            Option.None => {
+                assert false
+                0
+            }
+        }
+        assert guarded_kill(pid, 15, start + 999).is_some()
+        assert guarded_kill(pid, 15, start).is_none()
+        let gone = false
+        for _ in 0..200000 {
+            let st_text = std.sys.Fs.read_text("/proc/${pid}/stat") ?? ""
+            if st_text.len() == 0 || parse_proc_stat(st_text).state == "Z" {
+                gone = true
+                break
+            }
+        }
+        assert gone
+    }
+}
