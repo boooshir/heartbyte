@@ -1,5 +1,12 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-02 — Interval/Font Size functional + persisted; Start minimized removed
+
+- Removed Start minimized entirely (state fields, `DraftToggleMinimized`, switch row, tests): the kit has no minimize API and `set_visible(false)` would hide the window with no restore path. Interval area stack 280 → 242 (min row gone).
+- Font Size was dead (`fs()` used const `FONT_SCALE`, `font_size_ix` never read). Now: `Theme.font_scale` field (default 1.18 in all constructors, copied by `theme_from`), set in `cur_theme` from `font_scale_of(ix)` = {0: 1.0, 1: 1.18, 2: 1.36} (Normal = previous look). `fs(t, pt)` signature; `txt`/`cell`/`cell_s`/`head_cell` take a `scale` param; ~120 call sites updated mechanically (47 `fs(t,`, 119 helper appends) and compiler-verified. Canvas icon sizes unchanged.
+- Persistence: `settings.txt` in `config_dir()` (`<ms>\n<ix>\n`) via `save_settings`/`load_settings`/`parse_settings` (pure, clamps interval to canonical options and font to 0..2, defaults 1000/1). State snapshots `config_interval_ms`/`config_font_ix` mirror `config_theme`; `app_update`'s post-handler save block persists any committed change (Save button and Faster/Slower alike). `main` applies loaded values at startup. Refresh interval was already live in-session (runner loop re-reads `s.interval_ms` each iteration at main.blood loop closures).
+- Checks: `blood check`, `blood test` (27 passed, incl. parse/clamp/scale asserts), `blood build` ok; lint only the pre-existing `cur_name` warning. Not screenshot-verified by agent; user to confirm: restart persistence, visible text size change, tick cadence change, Start minimized row gone.
+
 ## 2027-01-02 — About modal shows the heartbyte logo above the app name
 
 - Replaced the 🫀 emoji icon + left-aligned title row in `about_modal` with the brand mark centered on top: 80×80 canvas logo over a centered `heartbyte` title. `paint_brand_heart` now takes a `px` size (header passes 28, About passes 80); geometry is unchanged — bars measured from `assets/heartbyte-mark-bits.png` (512-space, as the existing comment records).

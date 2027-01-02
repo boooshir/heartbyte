@@ -18,6 +18,7 @@ pub struct Theme {
     disk: ui.Color
     temperature: ui.Color
     danger: ui.Color
+    font_scale: f32
 }
 
 fn hex_val(c: u32) -> u64 {
@@ -120,7 +121,8 @@ pub fn theme_from(style: std.json.Value, move name: str, move appearance: str, f
     let danger = col_or(style, "error", col_or(style, "terminal.ansi.red", fb.danger, panel), panel)
     Theme {
         name, appearance, bg, panel, line, control_border, track, row_selected,
-        text, muted, cpu, cpu_hot, gpu, memory, disk, temperature, danger
+        text, muted, cpu, cpu_hot, gpu, memory, disk, temperature, danger,
+        font_scale: fb.font_scale
     }
 }
 
@@ -199,7 +201,8 @@ pub fn heartbyte_dark() -> Theme {
         memory: rgb(232, 180, 74),
         disk: rgb(62, 201, 167),
         temperature: rgb(232, 138, 90),
-        danger: rgb(229, 83, 75)
+        danger: rgb(229, 83, 75),
+        font_scale: 1.18
     }
 }
 
@@ -221,7 +224,8 @@ pub fn heartbyte_light() -> Theme {
         memory: rgb(154, 107, 18),
         disk: rgb(13, 122, 95),
         temperature: rgb(194, 77, 30),
-        danger: rgb(201, 42, 42)
+        danger: rgb(201, 42, 42),
+        font_scale: 1.18
     }
 }
 
