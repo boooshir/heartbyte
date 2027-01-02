@@ -95,6 +95,43 @@ pub fn fmt_bytes_long(n: u64) -> str {
     }
 }
 
+pub fn fmt_bytes_fixed(n: u64) -> str {
+    let gib: u64 = 1073741824
+    let mib: u64 = 1048576
+    let kib: u64 = 1024
+    if n >= gib {
+        let t = tenths(n.to_f64() / gib.to_f64())
+        "${t / 10}.${t % 10} G"
+    } else if n >= mib {
+        let t = tenths(n.to_f64() / mib.to_f64())
+        "${t / 10}.${t % 10} M"
+    } else if n >= kib {
+        let t = tenths(n.to_f64() / kib.to_f64())
+        "${t / 10}.${t % 10} K"
+    } else {
+        "${n} B"
+    }
+}
+
+pub fn fmt_rate(n: u64) -> str {
+    let gib: u64 = 1073741824
+    let mib: u64 = 1048576
+    let kib: u64 = 1024
+    if n >= gib {
+        let t = tenths(n.to_f64() / gib.to_f64())
+        "${t / 10}.${t % 10} G/s"
+    } else if n >= mib {
+        let t = tenths(n.to_f64() / mib.to_f64())
+        "${t / 10}.${t % 10} M/s"
+    } else if n >= kib {
+        "${n / kib} K/s"
+    } else if n == 0 {
+        "0 B/s"
+    } else {
+        "${n} B/s"
+    }
+}
+
 pub fn fmt_uptime(secs: u64) -> str {
     let d = secs / 86400
     let h = (secs % 86400) / 3600
