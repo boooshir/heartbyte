@@ -1,5 +1,102 @@
 # NOTES: spec vs toolchain (0.0.29, #60aab0c7)
 
+## 2027-01-02 — About modal shows the heartbyte logo above the app name
+
+- Replaced the 🫀 emoji icon + left-aligned title row in `about_modal` with the brand mark centered on top: 80×80 canvas logo over a centered `heartbyte` title. `paint_brand_heart` now takes a `px` size (header passes 28, About passes 80); geometry is unchanged — bars measured from `assets/heartbyte-mark-bits.png` (512-space, as the existing comment records).
+- No runtime PNG loading: the toolchain has no compile-time embed and `Window.upload_image` needs decoded RGBA + a Window handle in the runner loop; a runtime file path would also break for the installed binary (install copies binary + lib only). The canvas rendering is pixel-identical (same bars/colors, `rgb(255,70,85)`).
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm logo/name positioning.
+
+## 2027-01-02 — Start minimized is a themed pill switch
+
+- Replaced the ON/OFF text button with a hand-rolled switch (44×24 pill, radius 12, padding 3, 18×18 thumb) in the same single-line row, label left. Colors follow the active heartbyte theme: on = `t.cpu` track + `t.bg` thumb right; off = `t.track` track + `t.control_border` + `t.muted` thumb left. Whole pill fires existing `Msg.DraftToggleMinimized`; no state changes, no height change (24 ≈ old button).
+- `ui.kit.switch` was considered and rejected: its signature takes only `ui.tokens.Theme` (.Dark/.Light) with no color slots (`pkg.sig:16940`), so it cannot follow the 15 app themes; user requires theme colors.
+- Checks: `blood check`, `blood test` (27 passed, incl. draft toggle flip asserts), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm in dark + light themes.
+
+## 2027-01-02 — Interval + Font Size are now the same inline select
+
+- Refresh Interval and Font Size cycling buttons replaced with the shadcn select pattern, inline with their labels: 160 pt field right-aligned on the label row (shared `field_st`/`field_txt_st`/`chev_txt_st` defined once), panel flush under the field at field width (`panel` bg, `line` border, radius 6, 4 pt pad), `✓` right on the committed row, `row_selected` on highlight/hover. Interval panel 160×136 (all 4 options: 0.5s/1.0s/2.0s/5.0s), Font Size panel 160×104 (all 3).
+- Structure: nested area stacks — interval area (Fixed 280: below = start-minimized + Theme header/label + theme area; catcher; trigger column), theme area (Fixed 136, unchanged shape), font area (Fixed 92: below = divider + footer; catcher; trigger column). Each panel is last in its stack, flush under its field by construction, covering everything below it. `settings_card_stack` Fixed 386 unchanged.
+- State/msgs: `interval_select_open`, `font_select_open`, `interval_highlight_ix`, `font_highlight_ix`; `ToggleIntervalSelect`, `ToggleFontSelect`, `IntervalStep`, `FontStep`. Opening any select closes the other two and seeds highlight from draft. `DraftInterval`/`DraftFontSize` now also close their select (click/Enter commit). `CloseSettings` closes any open select first (drafts untouched = revert); Force/Save/Open reset all opens. `next_interval_ms` replaced by `interval_at`/`interval_ix_of`.
+- Checks: `blood check`, `blood test` (27 passed, incl. interval/font highlight-wrap-commit and exclusivity asserts), `blood build` ok; no `next_interval_ms`/`ctrl_flat` remnants. Not screenshot-verified by agent (no synthetic-click tool); risks: 30 pt field spacers may shift rows below fields by a few px, wheel over interval/font panels untested (all options visible, no scroll needed).
+
+## 2027-01-02 — Theme select rebuilt from scratch (ReUI c-select-1 / shadcn model)
+
+- User rejected the patched select; rebuilt after reading the ReUI reference (shadcn/Radix Select in a Field) and confirming choices: full-width field with label above, Radix highlight/Enter/Escape keyboard model, shadcn check-icon selected style.
+- Structure: `Color Theme:` label, then `set_th_area` stack (Fixed 132, below-controls column with 30 pt field spacer → catcher when open → field column). Field is a full-width row (`track` bg, border, radius 6): draft theme left, `▾`/`▴` right, click toggles. Panel is the next child in the same column: full field width × 200 pt, `panel` bg + `line` border + radius 6, `v.scroll` with `clip_children`, rows 32 pt with name left and `✓` right on the committed theme, `row_selected` fill on keyboard highlight or hover.
+- Keyboard: new `theme_highlight_ix`, set to draft on open; `DraftThemeStep` moves highlight only (wrap-around), draft untouched; Enter sends `DraftTheme { ix: highlight }`; Escape/backdrop/catcher close only (draft untouched = revert). Deleted `ctrl_flat_st`/`save_flat_st` (Font Size/Cancel/Save back on shared styles), right-aligned 200 pt trigger wrap, and all spacer positioning for the panel.
+- Checks: `blood check`, `blood test` (27 passed, highlight/no-draft-change asserts), `blood build` ok; grep confirms no flat-style/spacer/118 remnants. Not screenshot-verified by agent (no synthetic-click tool); risks: 30 pt spacer may shift Font Size a few px, wheel hit on panel portion below the 132 stack needs user confirmation.
+
+## 2027-01-02 — Theme select panel positioned by construction (trigger stack)
+
+- Spacer guesses failed both ways (218: gap, 206: covered the trigger button). Replaced with structural positioning: new `set_th_area` stack (Fixed 118, in the card column at the trigger's flow position) contains, in paint order: below-controls column (29 pt spacer + Font Size + divider + footer), the click-outside catcher (118 tall, only when open), and the trigger column (trigger row always; panel row directly after it when open). Panel top = trigger bottom by construction, like the ⋮ menu anchor; panel last in this stack paints over Font Size/footer. Removed the `set_th_pos`/206-spacer from `settings_card_stack` (stack stays Fixed 386 for centering stability, now only wraps the card).
+- Tradeoff: catcher now covers only the trigger-stack area; Refresh Interval / Start minimized above it stay clickable while open (clicking them acts, select stays open). Below-stack spacer (29) only shifts Font Size by a few px if the trigger row height estimate is off; panel position is exact regardless.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm: trigger fully visible, panel flush under it, wheel works over panel bottom strip.
+
+## 2027-01-02 — Theme select panel flush under trigger (spacer 218 → 206)
+
+- Panel top now attaches directly under the `Color Theme:` trigger button (DaisyUI-style), closing the ~12 pt gap that showed the Font Size row between button and panel. Spacer recomputed with line-height = font-size from layout constants above the trigger (≈208 to trigger bottom, set 206 for a ~2 pt flush overlap).
+- Architecture unchanged: panel last in `settings_card_stack`, catcher layer, real allocated heights. Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent; user to confirm flush attachment (adjust `set_th_tsp` by the gap/overlap amount if off).
+
+## 2027-01-02 — Theme select closes on outside click (catcher layer)
+
+- Clicks outside the card already closed only the select via the backdrop `CloseSettings` select-first logic. Clicks inside the card but outside the panel did not.
+- Fix: when `theme_select_open`, a transparent catcher rect (`t.bg.with_alpha(0.0)`, overlay, `blocks_input`) fills `settings_card_stack` between the card column and `set_th_pos`, with `on_click(Msg.CloseThemeSelect)` (existing msg/handler). Panel stays last in the stack, so items/wheel/keys are unaffected; covered controls do not fire on the closing click (native select behavior).
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm: click Font Size area closes select only, click outside card closes select only, click theme picks.
+
+## 2027-01-02 — Theme select: real v.scroll with allocated bounds (DaisyUI shape)
+
+- Reverted the manual window/chevron version (user: wheel still dead, chevrons ugly). Root cause of dead wheel: panel sat in a `Fixed(0.0)` positioning column, so the engine never hit-tests the scroll viewport (wheel routing is by laid-out rect; no public scroll-offset API in `pkg.sig`).
+- Fix: `settings_card_stack` is now `h: .Fixed(386.0)` in both open and closed states (card sits ~21 px above center permanently if its Hug height is ~343; no jump on open because the stack height never changes), and `set_th_pos` is `h: .Fixed(386.0)` (218 spacer + 168 panel) instead of zero. Panel subtree is again a plain `v.scroll` (200×168, `clip_children`, opaque `t.track` rect behind it, all themes as non-overlay rows, hover/selected fills) rendered last in the stack. Removed `ThemeWindowStep` and `theme_scroll_ix`; `DraftThemeStep` (↑/↓) only wraps the draft selection, `CloseThemeSelect` (Enter) closes.
+- Checks: `blood check`, `blood test` (27 passed; step wrap + Enter-close asserts updated), `blood build` ok; no `ThemeWindowStep`/`theme_scroll_ix`/chevron-row references remain. Not screenshot-verified by agent (no synthetic-click tool); user to confirm wheel scrolls over panel top/middle/bottom.
+
+## 2027-01-02 — Theme select scrolling: manual window (arrows + chevrons)
+
+- Bug: wheel scrolling did nothing in the floating panel, and arrow keys did nothing. Cause: `v.scroll` inside the zero-height overflow positioning column never receives wheel events (no allocated bounds), the ui kit exposes no wheel callback and no scroll-offset/scroll-to API (`blood guide ui`), and no ↑/↓ handlers existed anywhere in the app.
+- Fix: replaced `v.scroll` with a manual window — panel is now ▲ row (20 px), 4 theme rows (32 px), ▼ row (20 px), in a 176 px stack. New state `theme_scroll_ix`; new msgs `DraftThemeStep { dir }` (↑/↓: moves draft selection with wrap-around, window follows selection, stays open), `ThemeWindowStep { dir }` (▲/▼ chevron rows: scrolls window ±1 clamped, selection unchanged), `CloseThemeSelect` (Enter). Opening the select anchors the window at the draft theme. Mouse wheel still cannot scroll the panel — no wheel API exists; arrows and chevrons are the scroll controls.
+- Checks: `blood check` ok; `blood test` asserts step/wrap/window-follow/clamp/Enter-close in the existing State test; `blood build` ok (see run log). Not screenshot-verified by agent (no synthetic-click tool); user to confirm arrows and chevrons move the list.
+
+## 2027-01-02 — Theme select panel rendered last in card stack (top layer)
+
+- Previous de-overlay fix did not work (user screenshot: Font Size/Cancel/Save still over rows). Inside the overlay card, paint order is document order regardless of leaf `overlay` flags.
+- Fix: card is now wrapped in `settings_card_stack`; the panel is the stack's second (last) child in a zero-height `set_th_pos` column: 218 pt spacer drops it to just under the trigger row, then a 200 pt left spacer aligns it with the trigger. Last document order = top paint order over Font Size row, divider, and footer; stack does not clip, so the panel can extend below the card.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Spacer 218 is estimated from layout constants (pad/gaps/row heights ≈208–226); if the panel floats above/below the trigger by more than a few px, adjust `set_th_tsp`. Not screenshot-verified by agent (no synthetic-click tool); user to confirm.
+
+## 2027-01-02 — Theme select panel top-layer + single-tone fix
+
+- Bug: Font Size button and Cancel/Save still painted over theme rows (overlay siblings later in the card column win on document order), and unselected rows (`t.panel`) contrasted with the panel background (`t.track`) as visible strips.
+- Fix: Font Size button, Cancel, and Save use new non-overlay style copies (`ctrl_flat_st`, `save_flat_st`); divider rect drops `overlay`. Panel items keep `overlay: true` + `clip_children`, so they are the only overlay content below the trigger and paint on top. Unselected row bg is now `t.track`, identical to the panel rect — one surface, hover/selected only as fills.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm.
+
+## 2027-01-02 — Theme select panel layering fix (overlay items + clip)
+
+- Bug after floating: Font Size row and footer painted over the first theme rows (non-overlay items paint below later card siblings).
+- Fix: items and their text are `overlay: true` again, now combined with `clip_children: true` on the scroll style (the earlier overflow version lacked `clip_children`). Panel width now matches the trigger: 200 pt, right-aligned in the anchor via a Fill spacer. Unselected rows get `hover_bg: t.row_selected`; selected keeps `t.cpu`.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool on this host); user to confirm no bleed-through and that rows still clip at 168 px when scrolled. If overlay items escape despite `clip_children`, fallback is manual windowing (render visible slice + ▲/▼ rows).
+
+## 2027-01-02 — Theme select panel floats (absolute)
+
+- The inline-expanding panel was changed to a floating one per user feedback: zero-height `set_th_anchor` row under the trigger row holds a `v.stack` (`set_th_float`, full width × 168) with an overlay `v.rect` background leaf (`t.track` + border + radius) and the clipped `v.scroll` on top — same pattern as the ⋮ more-menu. Font Size row, divider, and footer no longer shift when the select opens; the panel covers them instead.
+- Items stay non-overlay rows (see overflow fix below). Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified by agent (no synthetic-click tool); user to confirm.
+
+## 2027-01-02 — Theme select list overflow fix
+
+- Bug: with the select open, all 15 theme rows rendered past the 168 px scroll box, overlapping Font Size, the footer, and below the card. Cause: items were `overlay: true` buttons, and overlay children escape scroll clipping in this ui build.
+- Fix: items are now plain full-width clickable `v.row`s (32 px, `on_click(move Msg.DraftTheme { ix: i })`, same pattern as app rows) with no `overlay`; scroll style gains `clip_children: true`. Selected row keeps `t.cpu` bg / `t.bg` text.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified (no synthetic-click tool; Settings has no keyboard shortcut).
+
+## 2027-01-02 — Settings theme picker is now a scrollable select
+
+- Replaced the always-visible 120 px theme list in `settings_modal` with a website-style select: trigger row (`Color Theme:` + `<draft theme> ▾` button in a fixed 200 pt right-aligned wrap) toggles an inline panel; panel is the same `set_th_scroll` list at 168 px height (wheel-scrollable, selected item highlighted), pushing Font Size/footer down while open.
+- New state `theme_select_open`; new msgs `ToggleThemeSelect`, `CloseSettingsForce`. `DraftTheme` now also closes the select. `CloseSettings` (Escape/backdrop) closes the select first if open, else the modal; Cancel/× use `CloseSettingsForce` and always close the modal. `OpenSettings`/`SaveSettings` reset `theme_select_open`.
+- No native select exists in `ui.kit` (`switch`/`segments`/`field`/`rolling_number` only), and `blood guide ui` lists no scroll-to/ensure-visible API, so the list opens scrolled to top even when the draft theme is off-screen. No ↑/↓/Enter navigation (chosen scope).
+- Checks: `blood check`, `blood test` (27 passed, incl. new select open/pick/Escape asserts in the existing State test), `blood build` ok; `blood lint` shows only pre-existing advice. Not screenshot-verified (no synthetic-click tool on this host).
+
+## 2027-01-02 — More-menu (⋮) dropdown background fix
+
+- Cause: `more_menu` col carried the panel `bg` on an overlay container style, which paints below normal content in this ui build (see 2027-01-01 entry below), so the Settings/About dropdown rendered with no background.
+- Fix: `theme_menu_popover` now uses a `v.stack` with an overlay `v.rect` leaf (`more_menu_bg`, fixed 160 × computed height, panel bg + border + radius) behind an overlay foreground col holding the two buttons. Height formula: `12 + 4 + 2 * (fs(12) + 18)`.
+- Checks: `blood check`, `blood test` (27 passed), `blood build` ok. Not screenshot-verified (no synthetic-click tool on this host); relaunch and open ⋮ to confirm.
+
 ## 2027-01-01 — v0.1.1 release
 
 - `package.blood` version bumped 0.1.0 → 0.1.1. Rebuilt release tarball and published `v0.1.1` at https://github.com/boooshir/heartbyte/releases/tag/v0.1.1 (asset `heartbyte-linux-x86_64.tar.gz`, 4.4 MB).

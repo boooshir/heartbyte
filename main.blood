@@ -26,6 +26,23 @@ pub enum Msg {
     CheckUpdate
     HoverChart { ix: Option<u64> }
     HoverGpuChart { ix: Option<u64> }
+    ToggleMoreMenu
+    CloseMoreMenu
+    OpenSettings
+    CloseSettings
+    SaveSettings
+    DraftInterval { ms: i64 }
+    DraftToggleMinimized
+    DraftTheme { ix: u64 }
+    DraftThemeStep { dir: i64 }
+    CloseThemeSelect
+    ToggleThemeSelect
+    ToggleIntervalSelect
+    ToggleFontSelect
+    IntervalStep { dir: i64 }
+    FontStep { dir: i64 }
+    CloseSettingsForce
+    DraftFontSize { scale: u64 }
     AskSignal { pid: i64, sig: i64 }
     ConfirmSignal
     Cancel
@@ -65,6 +82,20 @@ pub struct State {
     update_status: str = ""
     hover_index: Option<u64> = Option.None
     gpu_hover_index: Option<u64> = Option.None
+    more_menu: bool = false
+    settings_open: bool = false
+    start_minimized: bool = false
+    font_size_ix: u64 = 1
+    draft_interval_ms: i64 = 1000
+    draft_start_minimized: bool = false
+    draft_theme_ix: u64 = 0
+    theme_select_open: bool = false
+    theme_highlight_ix: u64 = 0
+    interval_select_open: bool = false
+    interval_highlight_ix: u64 = 1
+    font_select_open: bool = false
+    font_highlight_ix: u64 = 1
+    draft_font_size_ix: u64 = 1
     cpu_prev: Option<heartbyte.collect.CpuSample> = Option.None
     prev_disks: Vec<heartbyte.collect.DiskSample> = []
     prev_ms: i64 = 0
@@ -338,9 +369,9 @@ fn brand_bar(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color
     c.tri_solid(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x, y1), ink, 0u32)
 }
 
-fn paint_brand_heart(mut c: ui.canvas.Ctx, ink: ui.Color) {
+fn paint_brand_heart(mut c: ui.canvas.Ctx, ink: ui.Color, px: f32) {
     // Source 512-space: bar width 40, pitch 56, x0 40; y-ranges measured from the asset.
-    let s: f32 = 28.0 / 512.0
+    let s: f32 = px / 512.0
     let bw: f32 = 40.0 * s
     let xs: Vec<f32> = [40.0, 96.0, 152.0, 208.0, 264.0, 320.0, 376.0, 432.0]
     let ys: Vec<f32> = [136.0, 72.0, 72.0, 120.0, 120.0, 72.0, 72.0, 136.0]
@@ -363,7 +394,7 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     v.row("hdr", ui.Box { h: .Fixed(52.0), gap: if compact { 8.0 } else { 20.0 }, pad: ui.Insets.xy(16.0, 8.0), align: ui.Align.Center }) { mut v =>
         v.row("brand_row", ui.Box { w: .Fixed(brand_w), gap: 8.0, align: ui.Align.Center }) { mut v =>
             v.canvas_static("brand_icon", ui.Size { w: 28.0, h: 28.0 }, |mut c: ui.canvas.Ctx| {
-                paint_brand_heart(mut c, heart_red)
+                paint_brand_heart(mut c, heart_red, 28.0)
             })
             if !hide_brand_text {
                 txt(mut v, "brand", "heartbyte", t.text, 15.0)
@@ -462,40 +493,61 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             }
         }
         let cur_name = if s.theme_ix < s.themes.len() { s.themes[s.theme_ix].name.clone() } else { "Theme" }
-        let pick_st = v.style(ui.Style {
+        let more_st = v.style(ui.Style {
             bg: Option.Some(t.panel),
             border: Option.Some(t.control_border),
             border_w: 1.0,
             radius: 6.0,
             color: Option.Some(t.text),
-            font: ui.Font { face: ui.FACE_USER, size_pt: fs(13.0) },
-            pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(10.0, 6.0) }
+            font: ui.Font { face: ui.FACE_USER, size_pt: fs(15.0) },
+            pad: if compact { ui.Insets.xy(8.0, 4.0) } else { ui.Insets.xy(10.0, 4.0) }
         })
-        let about_st = v.style(ui.Style {
-            bg: Option.Some(t.panel),
-            border: Option.Some(t.control_border),
-            border_w: 1.0,
-            radius: 6.0,
-            color: Option.Some(t.muted),
-            font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) },
-            pad: if compact { ui.Insets.xy(8.0, 5.0) } else { ui.Insets.xy(8.0, 6.0) }
-        })
-        v.button_styled("about_btn", "v${APP_VERSION}", about_st, Msg.ToggleAbout)
-        v.button_styled("theme_pick", "${cur_name} ▾", pick_st, Msg.ToggleThemeMenu)
+        v.button_styled("more_btn", "⋮", more_st, Msg.ToggleMoreMenu)
+    }
+}
+
+fn interval_at(ix: u64) -> i64 {
+    if ix == 0 {
+        500
+    } else if ix == 2 {
+        2000
+    } else if ix == 3 {
+        5000
+    } else {
+        1000
+    }
+}
+
+fn interval_ix_of(ms: i64) -> u64 {
+    if ms <= 500 {
+        0
+    } else if ms <= 1000 {
+        1
+    } else if ms <= 2000 {
+        2
+    } else {
+        3
+    }
+}
+
+fn font_size_label(ix: u64) -> str {
+    if ix == 0 {
+        "Small"
+    } else if ix == 2 {
+        "Large"
+    } else {
+        "Normal"
     }
 }
 
 fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
-    if !s.theme_menu {
+    if !s.more_menu {
         return
     }
-    let n = s.themes.len()
-    let vh = v.height()
-    let raw_h = 80.0 + n.to_f32() * 36.0
-    let max_h = if vh > 200.0 { vh - 110.0 } else { 320.0 }
-    let panel_h = if raw_h > max_h { max_h } else { raw_h }
-    v.row("theme_anchor", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
-        v.spacer("theme_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+    v.row("more_anchor", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
+        v.spacer("more_sp", ui.Sizing.Fill, ui.Sizing.Hug)
+        // shortcut: overlay container bg paints below content; use an overlay rect leaf instead.
+        let menu_h = 12.0 + 4.0 + 2.0 * (fs(12.0) + 18.0)
         let bg_st = v.style(ui.Style {
             overlay: true,
             blocks_input: true,
@@ -504,29 +556,306 @@ fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
             border_w: 1.0,
             radius: 8.0
         })
-        v.stack("theme_menu_stack", ui.Box { w: .Fixed(240.0), h: .Fixed(panel_h) }) { mut v =>
-            v.rect("theme_menu_bg", ui.Box { style: bg_st, w: .Fixed(240.0), h: .Fixed(panel_h) })
-            v.col("theme_menu", ui.Box { w: .Fixed(240.0), h: .Fixed(panel_h), pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
-                v.key(.Escape, ui.Mods {}, Msg.CloseTheme)
-                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(11.0) } })
-                v.text("theme_title", "Theme", title_st)
-                v.scroll("theme_list_scroll", ui.Box { h: .Fill }) { mut v =>
-                    v.col("theme_list", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-                        let i = 0u64
-                        for th in s.themes {
-                            let marker = if i == s.theme_ix { "● " } else { "  " }
-                            let item_st = if i == s.theme_ix {
-                                v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.row_selected), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
-                            } else {
-                                v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+        let fg_st = v.style(ui.Style { overlay: true, blocks_input: true, pad: ui.Insets.all(6.0) })
+        v.stack("more_menu_stack", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h) }) { mut v =>
+            v.rect("more_menu_bg", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h), style: bg_st })
+            v.col("more_menu", ui.Box { w: .Fixed(160.0), h: .Hug, gap: 4.0, style: fg_st }) { mut v =>
+                v.key(.Escape, ui.Mods {}, Msg.CloseMoreMenu)
+                let item_st = v.style(ui.Style {
+                    overlay: true,
+                    blocks_input: true,
+                    bg: Option.Some(t.panel),
+                    color: Option.Some(t.text),
+                    radius: 6.0,
+                    pad: ui.Insets.xy(10.0, 6.0),
+                    font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) }
+                })
+                v.button_styled("more_settings", "Settings", item_st, Msg.OpenSettings)
+                v.button_styled("more_about", "About", item_st, Msg.ToggleAbout)
+            }
+        }
+    }
+}
+
+fn settings_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    if !s.settings_open {
+        return
+    }
+    let backdrop_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        bg: Option.Some(t.bg.with_alpha(0.65))
+    })
+    v.stack("settings_overlay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("settings_backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseSettings)
+        v.col("settings_center", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+            v.key(.Escape, ui.Mods {}, Msg.CloseSettings)
+            let card_st = v.style(ui.Style {
+                overlay: true,
+                blocks_input: true,
+                bg: Option.Some(t.panel),
+                border: Option.Some(t.line),
+                border_w: 1.0,
+                radius: 10.0,
+                pad: ui.Insets.all(20.0)
+            })
+            v.stack("settings_card_stack", ui.Box { w: .Fixed(420.0), h: .Fixed(386.0) }) { mut v =>
+            v.col("settings_card", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(16.0) } })
+                let sec_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                let lbl_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                let ctrl_st = v.style(ui.Style {
+                    overlay: true,
+                    blocks_input: true,
+                    bg: Option.Some(t.track),
+                    border: Option.Some(t.control_border),
+                    border_w: 1.0,
+                    radius: 6.0,
+                    pad: ui.Insets.xy(10.0, 5.0),
+                    color: Option.Some(t.text),
+                    font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) }
+                })
+                let field_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), border: Option.Some(t.control_border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 6.0) })
+                let field_txt_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                let chev_txt_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                let save_st = v.style(ui.Style {
+                    overlay: true,
+                    blocks_input: true,
+                    bg: Option.Some(t.cpu),
+                    radius: 6.0,
+                    pad: ui.Insets.xy(14.0, 6.0),
+                    color: Option.Some(t.bg),
+                    font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) }
+                })
+                let close_x_st = v.style(ui.Style {
+                    overlay: true,
+                    blocks_input: true,
+                    bg: Option.Some(t.panel),
+                    color: Option.Some(t.muted),
+                    pad: ui.Insets.xy(6.0, 2.0),
+                    font: ui.Font { face: ui.FACE_USER, size_pt: fs(14.0) }
+                })
+                v.row("set_head", ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center }) { mut v =>
+                    v.text("set_title", "Settings", title_st)
+                    v.spacer("set_hsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.button_styled("set_close_x", "×", close_x_st, Msg.CloseSettingsForce)
+                }
+                v.text("set_gen_sec", "General", sec_st)
+                v.stack("set_int_area", ui.Box { w: .Fill, h: .Fixed(280.0) }) { mut v =>
+                v.col("set_int_below", ui.Box { w: .Fill, h: .Fixed(280.0), gap: 14.0 }) { mut v =>
+                v.spacer("set_int_bsp", ui.Sizing.Fill, ui.Sizing.Fixed(30.0))
+                v.row("set_min_row", ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center }) { mut v =>
+                    v.text("set_min_lbl", "Start minimized:", lbl_st)
+                    v.spacer("set_msp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    let pill_bg = if s.draft_start_minimized { t.cpu } else { t.track }
+                    let pill_bd = if s.draft_start_minimized { t.cpu } else { t.control_border }
+                    let thumb_bg = if s.draft_start_minimized { t.bg } else { t.muted }
+                    let pill_st = v.style(ui.Style {
+                        overlay: true,
+                        blocks_input: true,
+                        bg: Option.Some(pill_bg),
+                        border: Option.Some(pill_bd),
+                        border_w: 1.0,
+                        radius: 12.0,
+                        pad: ui.Insets.all(3.0)
+                    })
+                    let thumb_st = v.style(ui.Style { overlay: true, bg: Option.Some(thumb_bg), radius: 9.0 })
+                    let pill_justify = if s.draft_start_minimized { ui.Justify.End } else { ui.Justify.Start }
+                    v.row("set_min_switch", ui.Box { w: .Fixed(44.0), h: .Fixed(24.0), align: ui.Align.Center, justify: pill_justify, style: pill_st }) { mut v =>
+                        v.on_click(Msg.DraftToggleMinimized)
+                        v.rect("set_min_thumb", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: thumb_st })
+                    }
+                }
+                v.text("set_th_sec", "Theme", sec_st)
+                v.text("set_th_lbl", "Color Theme:", lbl_st)
+                // Select stack: below-controls first, catcher, then field+panel column.
+                // Panel flush under the field, last in paint order.
+                v.stack("set_th_area", ui.Box { w: .Fill, h: .Fixed(136.0) }) { mut v =>
+                v.col("set_th_below", ui.Box { w: .Fill, h: .Fixed(136.0), gap: 14.0 }) { mut v =>
+                v.spacer("set_th_bsp", ui.Sizing.Fill, ui.Sizing.Fixed(30.0))
+                v.stack("set_fs_area", ui.Box { w: .Fill, h: .Fixed(92.0) }) { mut v =>
+                v.col("set_fs_below", ui.Box { w: .Fill, h: .Fixed(92.0), gap: 14.0 }) { mut v =>
+                v.spacer("set_fs_bsp", ui.Sizing.Fill, ui.Sizing.Fixed(30.0))
+                let div_st = v.style(ui.Style { bg: Option.Some(t.line) })
+                v.rect("set_div", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+                v.row("set_ftr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: ui.Align.Center, justify: ui.Justify.End }) { mut v =>
+                    v.button_styled("set_cancel", "Cancel", ctrl_st, Msg.CloseSettingsForce)
+                    v.button_styled("set_save", "Save Changes", save_st, Msg.SaveSettings)
+                }
+            }
+            if s.font_select_open {
+                let catch_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.bg.with_alpha(0.0)) })
+                v.rect("set_fs_catcher", ui.Box { w: .Fill, h: .Fixed(92.0), style: catch_st })
+                v.on_click(Msg.ToggleFontSelect)
+            }
+            let fs_bg_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), border: Option.Some(t.line), border_w: 1.0, radius: 6.0 })
+            let fs_scroll_st = v.style(ui.Style { overlay: true, clip_children: true, pad: ui.Insets.all(4.0) })
+            v.col("set_fs_trig", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.row("set_fs_row", ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center }) { mut v =>
+                    v.text("set_fs_lbl", "Font Size:", lbl_st)
+                    v.spacer("set_fsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.row("set_fs_field", ui.Box { w: .Fixed(160.0), h: .Hug, align: ui.Align.Center, style: field_st }) { mut v =>
+                        v.on_click(Msg.ToggleFontSelect)
+                        let chev = if s.font_select_open { "▴" } else { "▾" }
+                        v.text("set_fs_field_t", font_size_label(s.draft_font_size_ix), field_txt_st)
+                        v.spacer("set_fs_fsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                        v.text("set_fs_chev_t", chev, chev_txt_st)
+                    }
+                }
+                if s.font_select_open {
+                    v.row("set_fs_panel_row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.spacer("set_fs_lsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                        v.stack("set_fs_float", ui.Box { w: .Fixed(160.0), h: .Fixed(104.0) }) { mut v =>
+                            v.rect("set_fs_bg", ui.Box { w: .Fixed(160.0), h: .Fixed(104.0), style: fs_bg_st })
+                            v.scroll("set_fs_scroll", ui.Box { w: .Fixed(160.0), h: .Fixed(104.0), style: fs_scroll_st }) { mut v =>
+                                v.key(.Up, ui.Mods {}, Msg.FontStep { dir: -1 })
+                                v.key(.Down, ui.Mods {}, Msg.FontStep { dir: 1 })
+                                v.key(.Enter, ui.Mods {}, Msg.DraftFontSize { scale: s.font_highlight_ix })
+                                let i: u64 = 0
+                                while i < 3 {
+                                    let is_hl = i == s.font_highlight_ix
+                                    let item_bg = if is_hl { t.row_selected } else { t.panel }
+                                    let item_st = v.style(ui.Style {
+                                        blocks_input: true,
+                                        bg: Option.Some(item_bg),
+                                        hover_bg: Option.Some(t.row_selected),
+                                        radius: 4.0,
+                                        pad: ui.Insets.xy(8.0, 4.0)
+                                    })
+                                    let item_txt_st = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                                    v.row("set_fs_item_${i}", ui.Box { w: .Fill, h: .Fixed(32.0), align: ui.Align.Center, style: item_st }) { mut v =>
+                                        v.on_click(move Msg.DraftFontSize { scale: i })
+                                        v.text("set_fs_nm_${i}", font_size_label(i), item_txt_st)
+                                        v.spacer("set_fs_isp", ui.Sizing.Fill, ui.Sizing.Hug)
+                                        if i == s.draft_font_size_ix {
+                                            v.text("set_fs_chk_${i}", "✓", item_txt_st)
+                                        }
+                                    }
+                                    i += 1
+                                }
                             }
-                            v.button_styled("theme_item_${i}", "${marker}${th.name}", item_st, Msg.SetTheme { ix: i })
-                            i += 1
                         }
                     }
                 }
-                let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
-                v.button_styled("theme_close", "Close", close_st, Msg.CloseTheme)
+            }
+            }
+            }
+            if s.theme_select_open {
+                // Click-outside catcher: transparent, above the card, below the panel.
+                // A click here closes only the select; the covered control does not fire.
+                let catch_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.bg.with_alpha(0.0)) })
+                v.rect("set_th_catcher", ui.Box { w: .Fill, h: .Fixed(136.0), style: catch_st })
+                v.on_click(Msg.CloseThemeSelect)
+            }
+            // Field + listbox column: full-width field, panel flush under it when open.
+            // Boxes carry real fixed heights: v.scroll needs allocated rect for wheel.
+            let th_bg_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), border: Option.Some(t.line), border_w: 1.0, radius: 6.0 })
+            let th_scroll_st = v.style(ui.Style { overlay: true, clip_children: true, pad: ui.Insets.all(4.0) })
+            v.col("set_th_trig", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.row("set_th_field", ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center, style: field_st }) { mut v =>
+                    v.on_click(Msg.ToggleThemeSelect)
+                    let cur_th = if s.draft_theme_ix < s.themes.len() { s.themes[s.draft_theme_ix].name.clone() } else { "Theme" }
+                    let chev = if s.theme_select_open { "▴" } else { "▾" }
+                    v.text("set_th_field_t", cur_th, field_txt_st)
+                    v.spacer("set_th_fsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.text("set_th_chev_t", chev, chev_txt_st)
+                }
+                if s.theme_select_open {
+                    v.stack("set_th_float", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+                        v.rect("set_th_bg", ui.Box { w: .Fill, h: .Fixed(200.0), style: th_bg_st })
+                        v.scroll("set_th_scroll", ui.Box { w: .Fill, h: .Fixed(200.0), style: th_scroll_st }) { mut v =>
+                            v.key(.Up, ui.Mods {}, Msg.DraftThemeStep { dir: -1 })
+                            v.key(.Down, ui.Mods {}, Msg.DraftThemeStep { dir: 1 })
+                            v.key(.Enter, ui.Mods {}, Msg.DraftTheme { ix: s.theme_highlight_ix })
+                            let i: u64 = 0
+                            while i < s.themes.len() {
+                                let nm = s.themes[i].name.clone()
+                                let is_hl = i == s.theme_highlight_ix
+                                let item_bg = if is_hl { t.row_selected } else { t.panel }
+                                let item_st = v.style(ui.Style {
+                                    blocks_input: true,
+                                    bg: Option.Some(item_bg),
+                                    hover_bg: Option.Some(t.row_selected),
+                                    radius: 4.0,
+                                    pad: ui.Insets.xy(8.0, 4.0)
+                                })
+                                let item_txt_st = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                                v.row("set_th_item_${i}", ui.Box { w: .Fill, h: .Fixed(32.0), align: ui.Align.Center, style: item_st }) { mut v =>
+                                    v.on_click(move Msg.DraftTheme { ix: i })
+                                    v.text("set_th_nm_${i}", nm, item_txt_st)
+                                    v.spacer("set_th_isp", ui.Sizing.Fill, ui.Sizing.Hug)
+                                    if i == s.draft_theme_ix {
+                                        v.text("set_th_chk_${i}", "✓", item_txt_st)
+                                    }
+                                }
+                                i += 1
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            }
+            if s.interval_select_open {
+                let catch_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.bg.with_alpha(0.0)) })
+                v.rect("set_int_catcher", ui.Box { w: .Fill, h: .Fixed(280.0), style: catch_st })
+                v.on_click(Msg.ToggleIntervalSelect)
+            }
+            let int_bg_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), border: Option.Some(t.line), border_w: 1.0, radius: 6.0 })
+            let int_scroll_st = v.style(ui.Style { overlay: true, clip_children: true, pad: ui.Insets.all(4.0) })
+            v.col("set_int_trig", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.row("set_int_row", ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center }) { mut v =>
+                    v.text("set_int_lbl", "Refresh Interval:", lbl_st)
+                    v.spacer("set_isp", ui.Sizing.Fill, ui.Sizing.Hug)
+                    v.row("set_int_field", ui.Box { w: .Fixed(160.0), h: .Hug, align: ui.Align.Center, style: field_st }) { mut v =>
+                        v.on_click(Msg.ToggleIntervalSelect)
+                        let iv_lbl = "${heartbyte.model.fmt1(s.draft_interval_ms.to_f64() / 1000.0)}s"
+                        let chev = if s.interval_select_open { "▴" } else { "▾" }
+                        v.text("set_int_field_t", iv_lbl, field_txt_st)
+                        v.spacer("set_int_fsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                        v.text("set_int_chev_t", chev, chev_txt_st)
+                    }
+                }
+                if s.interval_select_open {
+                    v.row("set_int_panel_row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.spacer("set_int_lsp", ui.Sizing.Fill, ui.Sizing.Hug)
+                        v.stack("set_int_float", ui.Box { w: .Fixed(160.0), h: .Fixed(136.0) }) { mut v =>
+                            v.rect("set_int_bg", ui.Box { w: .Fixed(160.0), h: .Fixed(136.0), style: int_bg_st })
+                            v.scroll("set_int_scroll", ui.Box { w: .Fixed(160.0), h: .Fixed(136.0), style: int_scroll_st }) { mut v =>
+                                v.key(.Up, ui.Mods {}, Msg.IntervalStep { dir: -1 })
+                                v.key(.Down, ui.Mods {}, Msg.IntervalStep { dir: 1 })
+                                v.key(.Enter, ui.Mods {}, Msg.DraftInterval { ms: interval_at(s.interval_highlight_ix) })
+                                let i: u64 = 0
+                                while i < 4 {
+                                    let ms = interval_at(i)
+                                    let is_hl = i == s.interval_highlight_ix
+                                    let item_bg = if is_hl { t.row_selected } else { t.panel }
+                                    let item_st = v.style(ui.Style {
+                                        blocks_input: true,
+                                        bg: Option.Some(item_bg),
+                                        hover_bg: Option.Some(t.row_selected),
+                                        radius: 4.0,
+                                        pad: ui.Insets.xy(8.0, 4.0)
+                                    })
+                                    let item_txt_st = v.style(ui.Style { color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
+                                    v.row("set_int_item_${i}", ui.Box { w: .Fill, h: .Fixed(32.0), align: ui.Align.Center, style: item_st }) { mut v =>
+                                        v.on_click(move Msg.DraftInterval { ms })
+                                        v.text("set_int_nm_${i}", "${heartbyte.model.fmt1(ms.to_f64() / 1000.0)}s", item_txt_st)
+                                        v.spacer("set_int_isp", ui.Sizing.Fill, ui.Sizing.Hug)
+                                        if ms == s.draft_interval_ms {
+                                            v.text("set_int_chk_${i}", "✓", item_txt_st)
+                                        }
+                                    }
+                                    i += 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            }
             }
         }
     }
@@ -1615,7 +1944,15 @@ fn about_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(16.0) } })
                 let lbl_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
                 let val_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(12.0) } })
-                v.text("about_title", "heartbyte", title_st)
+                let heart_red = heartbyte.theme.rgb(255, 70, 85)
+                v.row("about_logo_row", ui.Box { w: .Fill, h: .Hug, justify: ui.Justify.Center }) { mut v =>
+                    v.canvas_static("about_logo", ui.Size { w: 80.0, h: 80.0 }, |mut c: ui.canvas.Ctx| {
+                        paint_brand_heart(mut c, heart_red, 80.0)
+                    })
+                }
+                v.row("about_title_row", ui.Box { w: .Fill, h: .Hug, justify: ui.Justify.Center }) { mut v =>
+                    v.text("about_title", "heartbyte", title_st)
+                }
                 v.row("about_ver_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     v.text("about_ver_lbl", "Version", lbl_st)
                     v.spacer("about_ver_sp", ui.Sizing.Fill, ui.Sizing.Hug)
@@ -1673,6 +2010,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
             footer(s, mut v, t)
         }
+        settings_modal(s, mut v, t)
         about_modal(s, mut v, t)
     }
 }
@@ -1733,7 +2071,118 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.about_open = !s.about_open
             if s.about_open {
                 s.theme_menu = false
+                s.more_menu = false
+                s.settings_open = false
             }
+        }
+        Msg.ToggleMoreMenu => {
+            s.more_menu = !s.more_menu
+            if s.more_menu {
+                s.about_open = false
+                s.settings_open = false
+            }
+        }
+        Msg.CloseMoreMenu => s.more_menu = false
+        Msg.OpenSettings => {
+            s.more_menu = false
+            s.about_open = false
+            s.draft_interval_ms = s.interval_ms
+            s.draft_start_minimized = s.start_minimized
+            s.draft_theme_ix = s.theme_ix
+            s.draft_font_size_ix = s.font_size_ix
+            s.theme_select_open = false
+            s.interval_select_open = false
+            s.font_select_open = false
+            s.settings_open = true
+        }
+        Msg.ToggleThemeSelect => {
+            s.theme_select_open = !s.theme_select_open
+            if s.theme_select_open {
+                s.theme_highlight_ix = s.draft_theme_ix
+                s.interval_select_open = false
+                s.font_select_open = false
+            }
+        }
+        Msg.ToggleIntervalSelect => {
+            s.interval_select_open = !s.interval_select_open
+            if s.interval_select_open {
+                s.interval_highlight_ix = interval_ix_of(s.draft_interval_ms)
+                s.theme_select_open = false
+                s.font_select_open = false
+            }
+        }
+        Msg.ToggleFontSelect => {
+            s.font_select_open = !s.font_select_open
+            if s.font_select_open {
+                s.font_highlight_ix = s.draft_font_size_ix
+                s.theme_select_open = false
+                s.interval_select_open = false
+            }
+        }
+        Msg.IntervalStep { dir } => {
+            if dir < 0 {
+                s.interval_highlight_ix = if s.interval_highlight_ix == 0 { 3 } else { s.interval_highlight_ix - 1 }
+            } else if dir > 0 {
+                s.interval_highlight_ix = if s.interval_highlight_ix + 1 >= 4 { 0 } else { s.interval_highlight_ix + 1 }
+            }
+        }
+        Msg.FontStep { dir } => {
+            if dir < 0 {
+                s.font_highlight_ix = if s.font_highlight_ix == 0 { 2 } else { s.font_highlight_ix - 1 }
+            } else if dir > 0 {
+                s.font_highlight_ix = if s.font_highlight_ix + 1 >= 3 { 0 } else { s.font_highlight_ix + 1 }
+            }
+        }
+        Msg.CloseThemeSelect => s.theme_select_open = false
+        Msg.DraftThemeStep { dir } => {
+            let n = s.themes.len()
+            if n > 0 {
+                if dir < 0 {
+                    s.theme_highlight_ix = if s.theme_highlight_ix == 0 { n - 1 } else { s.theme_highlight_ix - 1 }
+                } else if dir > 0 {
+                    s.theme_highlight_ix = if s.theme_highlight_ix + 1 >= n { 0 } else { s.theme_highlight_ix + 1 }
+                }
+            }
+        }
+        Msg.CloseSettings => {
+            if s.theme_select_open || s.interval_select_open || s.font_select_open {
+                s.theme_select_open = false
+                s.interval_select_open = false
+                s.font_select_open = false
+            } else {
+                s.settings_open = false
+            }
+        }
+        Msg.CloseSettingsForce => {
+            s.theme_select_open = false
+            s.interval_select_open = false
+            s.font_select_open = false
+            s.settings_open = false
+        }
+        Msg.SaveSettings => {
+            s.interval_ms = s.draft_interval_ms
+            s.start_minimized = s.draft_start_minimized
+            if s.draft_theme_ix < s.themes.len() {
+                s.theme_ix = s.draft_theme_ix
+            }
+            s.font_size_ix = s.draft_font_size_ix
+            s.theme_select_open = false
+            s.interval_select_open = false
+            s.font_select_open = false
+            s.settings_open = false
+        }
+        Msg.DraftInterval { ms } => {
+            s.draft_interval_ms = ms
+            s.interval_select_open = false
+        }
+        Msg.DraftToggleMinimized => s.draft_start_minimized = !s.draft_start_minimized
+        Msg.DraftTheme { ix } => {
+            s.draft_theme_ix = ix
+            s.theme_select_open = false
+        }
+        Msg.DraftFontSize { scale } => {
+            s.draft_font_size_ix = scale
+            s.font_select_open = false
         }
         Msg.CloseAbout => s.about_open = false
         Msg.CheckUpdate => {}
@@ -2085,6 +2534,91 @@ test "on switches screen, theme, pause and signal confirm" {
     assert !s.theme_menu
     on(mut s, Msg.CloseAbout, mut cmds)
     assert !s.about_open
+    on(mut s, Msg.OpenSettings, mut cmds)
+    assert s.settings_open
+    assert !s.theme_select_open
+    on(mut s, Msg.ToggleThemeSelect, mut cmds)
+    assert s.theme_select_open
+    assert s.draft_theme_ix == 1
+    assert s.theme_highlight_ix == 1
+    on(mut s, Msg.DraftThemeStep { dir: 1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: 1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: 1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: 1 }, mut cmds)
+    assert s.theme_highlight_ix == 5
+    assert s.draft_theme_ix == 1
+    assert s.theme_select_open
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.DraftThemeStep { dir: -1 }, mut cmds)
+    assert s.theme_highlight_ix == 14
+    assert s.draft_theme_ix == 1
+    on(mut s, Msg.DraftThemeStep { dir: 1 }, mut cmds)
+    assert s.theme_highlight_ix == 0
+    assert s.draft_theme_ix == 1
+    on(mut s, Msg.CloseThemeSelect, mut cmds)
+    assert s.draft_theme_ix == 1
+    assert !s.theme_select_open
+    assert s.settings_open
+    on(mut s, Msg.DraftTheme { ix: 3 }, mut cmds)
+    assert s.draft_theme_ix == 3
+    assert !s.theme_select_open
+    on(mut s, Msg.ToggleThemeSelect, mut cmds)
+    assert s.theme_select_open
+    on(mut s, Msg.CloseSettings, mut cmds)
+    assert !s.theme_select_open
+    assert s.settings_open
+    on(mut s, Msg.CloseSettings, mut cmds)
+    assert !s.settings_open
+    on(mut s, Msg.OpenSettings, mut cmds)
+    assert s.settings_open
+    assert !s.interval_select_open
+    assert !s.font_select_open
+    on(mut s, Msg.ToggleIntervalSelect, mut cmds)
+    assert s.interval_select_open
+    assert s.interval_highlight_ix == 1
+    assert s.draft_interval_ms == 1000
+    on(mut s, Msg.IntervalStep { dir: 1 }, mut cmds)
+    assert s.interval_highlight_ix == 2
+    assert s.draft_interval_ms == 1000
+    on(mut s, Msg.IntervalStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.IntervalStep { dir: -1 }, mut cmds)
+    on(mut s, Msg.IntervalStep { dir: -1 }, mut cmds)
+    assert s.interval_highlight_ix == 3
+    assert s.draft_interval_ms == 1000
+    on(mut s, Msg.DraftInterval { ms: 5000 }, mut cmds)
+    assert s.draft_interval_ms == 5000
+    assert !s.interval_select_open
+    on(mut s, Msg.ToggleFontSelect, mut cmds)
+    assert s.font_select_open
+    assert s.font_highlight_ix == 1
+    assert s.draft_font_size_ix == 1
+    on(mut s, Msg.FontStep { dir: 1 }, mut cmds)
+    assert s.font_highlight_ix == 2
+    assert s.draft_font_size_ix == 1
+    on(mut s, Msg.FontStep { dir: 1 }, mut cmds)
+    assert s.font_highlight_ix == 0
+    on(mut s, Msg.DraftFontSize { scale: 2 }, mut cmds)
+    assert s.draft_font_size_ix == 2
+    assert !s.font_select_open
+    assert !s.draft_start_minimized
+    on(mut s, Msg.DraftToggleMinimized, mut cmds)
+    assert s.draft_start_minimized
+    on(mut s, Msg.DraftToggleMinimized, mut cmds)
+    assert !s.draft_start_minimized
+    on(mut s, Msg.ToggleThemeSelect, mut cmds)
+    assert s.theme_select_open
+    on(mut s, Msg.ToggleIntervalSelect, mut cmds)
+    assert s.interval_select_open
+    assert !s.theme_select_open
+    on(mut s, Msg.CloseSettings, mut cmds)
+    assert !s.interval_select_open
+    assert s.settings_open
+    on(mut s, Msg.CloseSettingsForce, mut cmds)
+    assert !s.settings_open
     on(mut s, Msg.Cancel, mut cmds)
     assert s.confirm_pid == 0
 }
