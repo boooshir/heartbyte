@@ -1,6 +1,6 @@
 namespace heartbyte
 
-const APP_VERSION: str = "0.1.5"
+const APP_VERSION: str = "0.1.6"
 const APP_CREATOR: str = "@boooshir"
 const APP_LICENSE: str = "MIT License"
 const RELEASE_TARBALL_URL: str = "https://github.com/boooshir/heartbyte/releases/latest/download/heartbyte-linux-x86_64.tar.gz"
