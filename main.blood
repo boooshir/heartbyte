@@ -3,6 +3,8 @@ namespace heartbyte
 const APP_VERSION: str = "0.1.4"
 const APP_CREATOR: str = "@boooshir"
 const APP_LICENSE: str = "MIT License"
+const RELEASE_TARBALL_URL: str = "https://github.com/boooshir/heartbyte/releases/latest/download/heartbyte-linux-x86_64.tar.gz"
+const UPDATE_SCRIPT: str = "set -eu\npid=$$1\nurl=$$2\ntmp=$$(mktemp -d)\ntrap 'rm -rf \"$$tmp\"' EXIT\ncurl -fsSL --max-time 120 \"$$url\" -o \"$$tmp/release.tar.gz\"\ntar -xzf \"$$tmp/release.tar.gz\" -C \"$$tmp\"\nsrc=$$(find \"$$tmp\" -maxdepth 3 -type f -name heartbyte | head -n 1)\nlib=$$(find \"$$tmp\" -maxdepth 3 -type f -name libwgpu_native.so | head -n 1)\nif [ -z \"$$src\" ] || [ ! -s \"$$src\" ]; then exit 2; fi\ntarget=$$(readlink -f /proc/$$pid/exe)\nif [ ! -w \"$$(dirname \"$$target\")\" ]; then exit 3; fi\ntmpbin=\"$$target.new\"\ninstall -m 755 \"$$src\" \"$$tmpbin\"\nmv -f \"$$tmpbin\" \"$$target\"\nif [ -n \"$$lib\" ]; then\n  libdir=\"$$(dirname \"$$(dirname \"$$target\")\")/lib/heartbyte\"\n  mkdir -p \"$$libdir\" 2>/dev/null || true\n  if [ -w \"$$libdir\" ]; then\n    tmplib=\"$$libdir/libwgpu_native.so.new\"\n    install -m 755 \"$$lib\" \"$$tmplib\"\n    mv -f \"$$tmplib\" \"$$libdir/libwgpu_native.so\"\n  fi\nfi\n"
 
 pub enum Msg {
     Tick
@@ -31,6 +33,8 @@ pub enum Msg {
     ToggleHelp
     CloseHelp
     CheckUpdate
+    ApplyUpdate
+    RestartApp
     HoverChart { ix: Option<u64> }
     HoverGpuChart { ix: Option<u64> }
     ToggleMoreMenu
@@ -89,6 +93,9 @@ pub struct State {
     about_open: bool = false
     help_open: bool = false
     update_status: str = ""
+    update_tag: str = ""
+    update_available: bool = false
+    update_installed: bool = false
     hover_index: Option<u64> = Option.None
     gpu_hover_index: Option<u64> = Option.None
     more_menu: bool = false
@@ -569,34 +576,37 @@ fn theme_menu_popover(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     if !s.more_menu {
         return
     }
-    v.row("more_anchor", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
-        v.spacer("more_sp", ui.Sizing.Fill, ui.Sizing.Hug)
-        // shortcut: overlay container bg paints below content; use an overlay rect leaf instead.
-        let menu_h = 12.0 + 4.0 + 2.0 * (fs(t, 12.0) + 18.0)
-        let bg_st = v.style(ui.Style {
-            overlay: true,
-            blocks_input: true,
-            bg: Option.Some(t.panel),
-            border: Option.Some(t.line),
-            border_w: 1.0,
-            radius: 8.0
-        })
-        let fg_st = v.style(ui.Style { overlay: true, blocks_input: true, pad: ui.Insets.all(6.0) })
-        v.stack("more_menu_stack", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h) }) { mut v =>
-            v.rect("more_menu_bg", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h), style: bg_st })
-            v.col("more_menu", ui.Box { w: .Fixed(160.0), h: .Hug, gap: 4.0, style: fg_st }) { mut v =>
-                v.key(.Escape, ui.Mods {}, Msg.CloseMoreMenu)
-                let item_st = v.style(ui.Style {
-                    overlay: true,
-                    blocks_input: true,
-                    bg: Option.Some(t.panel),
-                    color: Option.Some(t.text),
-                    radius: 6.0,
-                    pad: ui.Insets.xy(10.0, 6.0),
-                    font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) }
-                })
-                v.button_styled("more_settings", "Settings", item_st, Msg.OpenSettings)
-                v.button_styled("more_about", "About", item_st, Msg.ToggleAbout)
+    let catch_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.bg.with_alpha(0.0)) })
+    v.stack("more_overlay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("more_catch", ui.Box { w: .Fill, h: .Fill, style: catch_st })
+        v.on_click(Msg.CloseMoreMenu)
+        v.col("more_pos", ui.Box { w: .Fill, h: .Fill, align: ui.Align.End, justify: ui.Justify.Start, pad: ui.Insets.xy(12.0, 64.0) }) { mut v =>
+            let menu_h = 12.0 + 4.0 + 2.0 * (fs(t, 12.0) + 18.0)
+            let bg_st = v.style(ui.Style {
+                overlay: true,
+                blocks_input: true,
+                bg: Option.Some(t.panel),
+                border: Option.Some(t.line),
+                border_w: 1.0,
+                radius: 8.0
+            })
+            let fg_st = v.style(ui.Style { overlay: true, blocks_input: true, pad: ui.Insets.all(6.0) })
+            v.stack("more_menu_stack", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h) }) { mut v =>
+                v.rect("more_menu_bg", ui.Box { w: .Fixed(160.0), h: .Fixed(menu_h), style: bg_st })
+                v.col("more_menu", ui.Box { w: .Fixed(160.0), h: .Hug, gap: 4.0, style: fg_st }) { mut v =>
+                    v.key(.Escape, ui.Mods {}, Msg.CloseMoreMenu)
+                    let item_st = v.style(ui.Style {
+                        overlay: true,
+                        blocks_input: true,
+                        bg: Option.Some(t.panel),
+                        color: Option.Some(t.text),
+                        radius: 6.0,
+                        pad: ui.Insets.xy(10.0, 6.0),
+                        font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) }
+                    })
+                    v.button_styled("more_settings", "Settings", item_st, Msg.OpenSettings)
+                    v.button_styled("more_about", "About", item_st, Msg.ToggleAbout)
+                }
             }
         }
     }
@@ -2052,7 +2062,15 @@ fn about_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 v.row("about_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: ui.Justify.End }) { mut v =>
                     let check_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) } })
                     let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) } })
-                    v.button_styled("about_check_update", "Check for updates", check_st, Msg.CheckUpdate)
+                    if s.update_installed {
+                        v.button_styled("about_restart", "Restart now", check_st, Msg.RestartApp)
+                    } else if s.update_available {
+                        let upd_lbl = "Update to ${s.update_tag.clone()}"
+                        v.button_styled("about_apply_update", upd_lbl, check_st, Msg.ApplyUpdate)
+                        v.button_styled("about_check_update", "Check again", check_st, Msg.CheckUpdate)
+                    } else {
+                        v.button_styled("about_check_update", "Check for updates", check_st, Msg.CheckUpdate)
+                    }
                     v.button_styled("about_close", "Close", close_st, Msg.CloseAbout)
                 }
             }
@@ -2079,7 +2097,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods {}, Msg.ToggleHelp)
             v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { shift: true }, Msg.ToggleHelp)
             header(s, mut v, t)
-            theme_menu_popover(s, mut v, t)
             v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
             if s.screen == 1 {
                 applications(s, mut v, t)
@@ -2093,6 +2110,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.spacer("gap_bottom", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
             footer(s, mut v, t)
         }
+        theme_menu_popover(s, mut v, t)
         settings_modal(s, mut v, t)
         about_modal(s, mut v, t)
         help_modal(s, mut v, t)
@@ -2275,6 +2293,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.CloseAbout => s.about_open = false
         Msg.CheckUpdate => {}
+        Msg.ApplyUpdate => {}
+        Msg.RestartApp => {}
         Msg.HoverChart { ix } => s.hover_index = ix
         Msg.HoverGpuChart { ix } => s.gpu_hover_index = ix
         Msg.SelectPid { pid } => s.sel_pid = pid
@@ -2586,11 +2606,11 @@ fn check_update_status(current: str, latest_tag: str) -> str {
     if norm == current {
         "Up to date (v${current})"
     } else {
-        "Update available: ${latest_tag} — run ./install.sh --update"
+        "Update available: ${latest_tag} — click Update to install"
     }
 }
 
-fn fetch_latest_update() -> str needs { std.sys.Host } {
+fn fetch_latest_update() -> (Option<str>, str) needs { std.sys.Host } {
     let cmd = std.sys.command("curl")
     cmd.args.push("-fsSL")
     cmd.args.push("--max-time")
@@ -2599,12 +2619,52 @@ fn fetch_latest_update() -> str needs { std.sys.Host } {
     let out = try {
         std.sys.Process.run(cmd)?
     } catch {
-        std.sys.IoError { .. } => return "Update check failed (curl not found or offline)",
-        std.sys.Nonzero { .. } => return "Update check failed (offline or rate-limited)"
+        std.sys.IoError { .. } => return (Option.None, "Update check failed (curl not found or offline)")
+        std.sys.Nonzero { .. } => return (Option.None, "Update check failed (offline or rate-limited)")
     }
     match parse_latest_tag(out.stdout) {
-        Option.Some(tag) => check_update_status(APP_VERSION, tag),
-        Option.None => "Update check failed (no release tag found)"
+        Option.Some(tag) => {
+            let status = check_update_status(APP_VERSION, tag)
+            let norm = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+            if norm != APP_VERSION {
+                (Option.Some(tag), status)
+            } else {
+                (Option.None, status)
+            }
+        }
+        Option.None => (Option.None, "Update check failed (no release tag found)")
+    }
+}
+
+fn apply_update(tag: str) -> str needs { std.sys.Host } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, UPDATE_SCRIPT)
+    std.sys.arg(mut cmd, "heartbyte-update")
+    std.sys.arg(mut cmd, "${heartbyte.collect.own_pid()}")
+    std.sys.arg(mut cmd, RELEASE_TARBALL_URL)
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return "Update failed (sh, curl, or tar missing)"
+        std.sys.Nonzero { .. } => return "Update failed (offline, bad archive, or install directory not writable)"
+    }
+    let _ = out
+    "Updated to ${tag} — restart to apply"
+}
+
+fn restart_heartbyte() needs { std.sys.Host } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "exe=$$(readlink -f /proc/$$1/exe); (sleep 0.5; exec \"$$exe\" >/dev/null 2>&1) >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, "heartbyte-restart")
+    std.sys.arg(mut cmd, "${heartbyte.collect.own_pid()}")
+    let _ = try {
+        let _o = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
     }
 }
 
@@ -2615,8 +2675,35 @@ fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys
             on(mut s, Msg.Tick, mut cmds)
         }
         Msg.CheckUpdate => {
-            s.update_status = fetch_latest_update()
+            let (tag_opt, status) = fetch_latest_update()
+            s.update_status = status
+            s.update_tag = ""
+            s.update_available = false
+            s.update_installed = false
+            match tag_opt {
+                Option.Some(tag) => {
+                    s.update_tag = tag
+                    s.update_available = true
+                }
+                Option.None => {}
+            }
             on(mut s, Msg.CheckUpdate, mut cmds)
+        }
+        Msg.ApplyUpdate => {
+            if s.update_available {
+                let tag = s.update_tag.clone()
+                let res = apply_update(tag)
+                s.update_status = res
+                if s.update_status.starts_with("Updated") {
+                    s.update_installed = true
+                    s.update_available = false
+                }
+            }
+            on(mut s, Msg.ApplyUpdate, mut cmds)
+        }
+        Msg.RestartApp => {
+            restart_heartbyte()
+            cmds.quit()
         }
         Msg.AskSignal { pid, sig } => {
             let expected = match heartbyte.collect.read_start_time(pid) {
@@ -2701,7 +2788,7 @@ test "parse_latest_tag and check_update_status" {
         Option.Some(tag) => {
             assert tag == "v0.1.2"
             assert check_update_status("0.1.2", tag) == "Up to date (v0.1.2)"
-            assert check_update_status("0.1.1", tag) == "Update available: v0.1.2 — run ./install.sh --update"
+            assert check_update_status("0.1.1", tag) == "Update available: v0.1.2 — click Update to install"
         }
         Option.None => assert false
     }
