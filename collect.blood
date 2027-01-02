@@ -327,6 +327,10 @@ extern service ProcKill {
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
 }
 
+extern service ProcNice {
+    fn setpriority(which: i32, who: i32, prio: i32) -> i32 fails { std.os.Errno } = "setpriority";
+}
+
 @repr(C)
 pub struct Statvfs {
     f_bsize: u64
@@ -374,6 +378,7 @@ pub struct ProcStat {
     stime: u64
     threads: u64
     start_time: u64
+    nice: i64
 }
 
 fn parse_u64_or(s: str) -> u64 {
@@ -474,7 +479,8 @@ pub fn parse_proc_stat(text: str) -> ProcStat {
         utime: parse_u64_or(tok_at(toks.clone(), 11)),
         stime: parse_u64_or(tok_at(toks.clone(), 12)),
         threads: parse_u64_or(tok_at(toks.clone(), 17)),
-        start_time: parse_u64_or(tok_at(toks.clone(), 19))
+        start_time: parse_u64_or(tok_at(toks.clone(), 19)),
+        nice: parse_i64_or(tok_at(toks.clone(), 16))
     }
 }
 
@@ -593,6 +599,42 @@ pub fn guarded_kill(pid: i64, sig: i64, expected_start: u64) -> Option<str> need
     }
     let sent = try { ProcKill.kill(pid.to_i32(), sig.to_i32())? } catch {
         std.os.Errno { .. } => return Option.Some("signal failed (EPERM?)")
+    }
+    let _ = sent
+    Option.None
+}
+
+pub fn read_nice(pid: i64) -> Option<i64> needs { std.sys.Host } {
+    let text = try { std.sys.Fs.read_text("/proc/${pid}/stat")? } catch {
+        std.sys.IoError { .. } => return Option.None
+        std.Malformed { .. } => return Option.None
+    }
+    Option.Some(parse_proc_stat(text).nice)
+}
+
+pub fn guarded_nice(pid: i64, delta: i64, expected_start: u64) -> Option<str> needs { std.sys.Host, ProcNice } {
+    if pid <= 1 {
+        return Option.Some("refused: pid ${pid}")
+    }
+    if pid == own_pid() {
+        return Option.Some("refused: cannot renice heartbyte itself")
+    }
+    match read_start_time(pid) {
+        Option.None => return Option.Some("process ${pid} is gone"),
+        Option.Some(start) => {
+            if start != expected_start {
+                return Option.Some("refused: pid ${pid} restarted (start_time changed)")
+            }
+        }
+    }
+    let cur = match read_nice(pid) {
+        Option.Some(v) => v,
+        Option.None => return Option.Some("process ${pid} is gone")
+    }
+    let raw = cur + delta
+    let next = if raw < -20 { -20 } else if raw > 19 { 19 } else { raw }
+    let sent = try { ProcNice.setpriority(0, pid.to_i32(), next.to_i32())? } catch {
+        std.os.Errno { .. } => return Option.Some("nice failed (EPERM?)")
     }
     let _ = sent
     Option.None
@@ -1321,6 +1363,7 @@ fn desktop_field(text: str, key: str) -> str {
 
 pub struct DesktopApp {
     name: str
+    stem: str
     exec_bin: str
     wmclass: str
 }
@@ -1346,6 +1389,7 @@ pub fn parse_desktop(text: str, file_stem: str) -> DesktopApp {
     let bin = if first == "env" || first == "/usr/bin/env" { basename(second) } else { basename(first) }
     DesktopApp {
         name: if name.len() > 0 { name } else { file_stem.clone() },
+        stem: file_stem.clone(),
         exec_bin: bin,
         wmclass
     }
@@ -1380,8 +1424,13 @@ pub fn load_desktops() -> Vec<DesktopApp> needs { std.sys.Host, std.sys.Env } {
             if e.name.ends_with(".desktop") {
                 let text = std.sys.Fs.read_text(std.path.join(dir, e.name.clone())) ?? ""
                 if text.len() > 0 {
-                    let stem = e.name.replace(".desktop", "")
-                    out.push(parse_desktop(text, stem))
+                    let term = desktop_field(text, "Terminal")
+                    let nodisp = desktop_field(text, "NoDisplay")
+                    let hidden = desktop_field(text, "Hidden")
+                    if term != "true" && nodisp != "true" && hidden != "true" {
+                        let stem = e.name.replace(".desktop", "")
+                        out.push(parse_desktop(text, stem))
+                    }
                 }
             }
         }
@@ -1389,18 +1438,46 @@ pub fn load_desktops() -> Vec<DesktopApp> needs { std.sys.Host, std.sys.Env } {
     out
 }
 
-fn match_desktop(bin: str, id: str, desktops: Vec<DesktopApp>) -> Option<str> {
+fn match_desktop_ix(bin: str, comm: str, id: str, desktops: Vec<DesktopApp>) -> Option<u64> {
     let low_bin = std.text.ascii_lower_str(bin.clone())
+    let low_comm = std.text.ascii_lower_str(comm.clone())
     let low_id = std.text.ascii_lower_str(id.clone())
-    for d in desktops {
-        if d.exec_bin.len() > 0 && std.text.ascii_lower_str(d.exec_bin.clone()) == low_bin {
-            return Option.Some(d.name.clone())
+    let n = desktops.len()
+    let i = 0u64
+    while i < n {
+        let stem = std.text.ascii_lower_str(desktops[i].stem.clone())
+        if stem.len() > 0 && (stem == low_bin || stem == low_comm) {
+            return Option.Some(i)
         }
+        i += 1
     }
-    for d in desktops {
-        if d.wmclass.len() > 0 && low_id.contains(std.text.ascii_lower_str(d.wmclass.clone())) {
-            return Option.Some(d.name.clone())
+    i = 0
+    while i < n {
+        let exe_bin = std.text.ascii_lower_str(desktops[i].exec_bin.clone())
+        if exe_bin.len() > 0 && (exe_bin == low_bin || exe_bin == low_comm) {
+            return Option.Some(i)
         }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        let wm = std.text.ascii_lower_str(desktops[i].wmclass.clone())
+        if wm.len() > 0 && (wm == low_bin || wm == low_comm || low_id.contains(wm.clone())) {
+            return Option.Some(i)
+        }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        let stem = std.text.ascii_lower_str(desktops[i].stem.clone())
+        let exe_bin = std.text.ascii_lower_str(desktops[i].exec_bin.clone())
+        if low_bin.len() >= 3 && stem.len() >= 3 && low_bin.starts_with(stem.clone()) {
+            return Option.Some(i)
+        }
+        if low_bin.len() >= 3 && exe_bin.len() >= 3 && low_bin.starts_with(exe_bin.clone()) {
+            return Option.Some(i)
+        }
+        i += 1
     }
     Option.None
 }
@@ -1448,6 +1525,7 @@ pub fn read_boot_time() -> u64 needs { std.sys.Host } {
 
 pub fn collect_apps(procs: Vec<Proc>, desktops: Vec<DesktopApp>, now_s: u64, boot_time: u64) -> Vec<App> needs { std.sys.Host } {
     let ids: Vec<str> = []
+    let app_names: Vec<str> = []
     let app_pids: Vec<Vec<i64>> = []
     let app_cpu: Vec<f64> = []
     let app_rss: Vec<u64> = []
@@ -1455,11 +1533,25 @@ pub fn collect_apps(procs: Vec<Proc>, desktops: Vec<DesktopApp>, now_s: u64, boo
     let app_start: Vec<u64> = []
     let app_exe: Vec<str> = []
     for p in procs.clone() {
+        if p.pid <= 1 {
+            continue
+        }
+        let tok = first_cmd_token(p.cmd.clone())
+        let bin = basename(tok.clone())
+        if bin.len() == 0 {
+            continue
+        }
         let cg = std.sys.Fs.read_text("/proc/${p.pid}/cgroup") ?? ""
-        let app_id = match cgroup_app_id(cg) {
+        let cg_id = match cgroup_app_id(cg) {
             Option.Some(a) => a,
+            Option.None => ""
+        }
+        let dix = match match_desktop_ix(bin, p.name.clone(), cg_id, desktops) {
+            Option.Some(j) => j,
             Option.None => continue
         }
+        let app_id = desktops[dix].stem.clone()
+        let app_name = desktops[dix].name.clone()
         let idx: i64 = -1
         let k = 0u64
         for _ in 0..ids.len() {
@@ -1470,6 +1562,7 @@ pub fn collect_apps(procs: Vec<Proc>, desktops: Vec<DesktopApp>, now_s: u64, boo
         }
         if idx < 0 {
             ids.push(app_id.clone())
+            app_names.push(app_name.clone())
             app_pids.push([p.pid])
             app_cpu.push(p.cpu_pct)
             app_rss.push(p.rss)
@@ -1493,11 +1586,7 @@ pub fn collect_apps(procs: Vec<Proc>, desktops: Vec<DesktopApp>, now_s: u64, boo
     for _ in 0..ids.len() {
         let id = ids[i].clone()
         let exe = app_exe[i].clone()
-        let bin = basename(exe.clone())
-        let name = match match_desktop(bin.clone(), id.clone(), desktops) {
-            Option.Some(n) => n,
-            Option.None => if bin.len() > 0 { bin } else { id.clone() }
-        }
+        let name = app_names[i].clone()
         let start_s = app_start[i] / 100
         let uptime = if now_s > boot_time + start_s { now_s - boot_time - start_s } else { 0 }
         out.push(App {
