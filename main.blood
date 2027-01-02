@@ -17,12 +17,19 @@ pub enum Msg {
     SortApps { col: u64 }
     SetTheme { ix: u64 }
     SelectPid { pid: i64 }
+    ProcStep { dir: i64 }
+    FocusFilter { id: u64 }
+    BlurFilter
+    NiceStep { pid: i64, delta: i64 }
     SelectApp { ix: u64 }
+    AppStep { dir: i64 }
     ShowAppInProcs { ix: u64 }
     ToggleThemeMenu
     CloseTheme
     ToggleAbout
     CloseAbout
+    ToggleHelp
+    CloseHelp
     CheckUpdate
     HoverChart { ix: Option<u64> }
     HoverGpuChart { ix: Option<u64> }
@@ -80,6 +87,7 @@ pub struct State {
     confirm_app_starts: Vec<u64> = []
     theme_menu: bool = false
     about_open: bool = false
+    help_open: bool = false
     update_status: str = ""
     hover_index: Option<u64> = Option.None
     gpu_hover_index: Option<u64> = Option.None
@@ -518,12 +526,16 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
 fn interval_at(ix: u64) -> i64 {
     if ix == 0 {
         500
+    } else if ix == 1 {
+        1000
     } else if ix == 2 {
         2000
     } else if ix == 3 {
-        5000
+        3000
+    } else if ix == 4 {
+        4000
     } else {
-        1000
+        5000
     }
 }
 
@@ -534,8 +546,12 @@ fn interval_ix_of(ms: i64) -> u64 {
         1
     } else if ms <= 2000 {
         2
-    } else {
+    } else if ms <= 3000 {
         3
+    } else if ms <= 4000 {
+        4
+    } else {
+        5
     }
 }
 
@@ -854,7 +870,7 @@ fn footer(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     } else if s.screen == 2 {
         "/ filter   t tree   ←→ sort column   F9 signal   F7/F8 nice   state: R running · S sleeping · I idle"
     } else {
-        "1·2·3 switch view   +/- refresh rate   p pause   ? keys   q quit"
+        "1·2·3 switch view   +/- refresh interval   p pause   ? keys   q quit"
     }
     v.row("ftr", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
         txt(mut v, "ftr_hint", hint, t.muted, 12.0, t.font_scale)
@@ -1594,6 +1610,14 @@ fn applications(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     let snap = s.snap
     let vw = v.width()
     let narrow = vw < 1100.0
+    let sel_ix = if s.sel_app < snap.apps.len() { s.sel_app } else { 0 }
+    v.key(.Up, ui.Mods {}, Msg.AppStep { dir: -1 })
+    v.key(.Down, ui.Mods {}, Msg.AppStep { dir: 1 })
+    if snap.apps.len() > 0 {
+        let pid = snap.apps[sel_ix].main_pid
+        v.key(.Enter, ui.Mods {}, Msg.ShowAppInProcs { ix: sel_ix })
+        v.key(.Delete, ui.Mods {}, Msg.AskSignal { pid, sig: 15 })
+    }
     if narrow {
         v.scroll("apps_scroll", ui.Box { h: .Fill }) { mut v =>
             v.col("apps_stack", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
@@ -1705,11 +1729,13 @@ fn procs_table_panel(s: State, display: Vec<heartbyte.collect.Proc>, effective_p
                 border: Option.Some(t.control_border),
                 border_w: 1.0,
                 radius: 8.0,
-                color: Option.Some(t.text),
+                color: if s.query.len() > 0 { Option.Some(t.text) } else { Option.None },
                 font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 13.0) },
                 pad: ui.Insets.xy(10.0, 6.0)
             })
             v.field("filter", "/ filter by name, user, pid, command", s.query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: fst, font: Option.Some(ui.Font { face: ui.FACE_USER, size_pt: fs(t, 13.0) }) }) { move ft => Msg.Query { text: ft } }
+            let filter_id = v.last_id()
+            v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods {}, Msg.FocusFilter { id: filter_id.bits })
             let chip_names: Vec<str> = if narrow { ["All", "Mine", "Running"] } else { ["All", "My processes", "Running"] }
             let ci = 0u64
             for _ in 0..3 {
@@ -1746,20 +1772,22 @@ fn procs_table_panel(s: State, display: Vec<heartbyte.collect.Proc>, effective_p
 
 fn procs_rows(s: State, display: Vec<heartbyte.collect.Proc>, effective_pid: i64, mut v: ui.View<Msg>, t: heartbyte.theme.Theme, narrow: bool, cmd_chars: u64) {
     let gap = 8.0
-    let name_w = if narrow { 180.0 } else { 190.0 }
+    let pid_w = if narrow { 48.0 } else { 60.0 }
+    let name_w = if narrow { 132.0 } else { 190.0 }
+    let user_w = if narrow { 44.0 } else { 64.0 }
+    let state_w = if narrow { 34.0 } else { 40.0 }
+    let cpu_w = if narrow { 48.0 } else { 60.0 }
+    let mem_w = if narrow { 56.0 } else { 64.0 }
+    let thr_w = if narrow { 30.0 } else { 44.0 }
     v.col("table", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
         v.row("thead", ui.Box { gap, pad: ui.Insets.xy(8.0, 6.0), align: ui.Align.Center }) { mut v =>
-            head_cell(mut v, "h_pid", sort_label("pid", 0, s), 60.0, true, t.muted, Msg.Sort { col: 0 }, t.font_scale)
+            head_cell(mut v, "h_pid", sort_label("pid", 0, s), pid_w, true, t.muted, Msg.Sort { col: 0 }, t.font_scale)
             head_cell(mut v, "h_name", sort_label("name", 1, s), name_w, false, t.muted, Msg.Sort { col: 1 }, t.font_scale)
-            if !narrow {
-                head_cell(mut v, "h_user", sort_label("user", 2, s), 64.0, false, t.muted, Msg.Sort { col: 2 }, t.font_scale)
-                head_cell(mut v, "h_state", sort_label("s", 3, s), 28.0, false, t.muted, Msg.Sort { col: 3 }, t.font_scale)
-            }
-            head_cell(mut v, "h_cpu", sort_label("cpu%", 4, s), 60.0, true, t.muted, Msg.Sort { col: 4 }, t.font_scale)
-            head_cell(mut v, "h_mem", sort_label("mem", 5, s), 64.0, true, t.muted, Msg.Sort { col: 5 }, t.font_scale)
-            if !narrow {
-                head_cell(mut v, "h_thr", sort_label("thr", 6, s), 44.0, true, t.muted, Msg.Sort { col: 6 }, t.font_scale)
-            }
+            head_cell(mut v, "h_user", sort_label("user", 2, s), user_w, false, t.muted, Msg.Sort { col: 2 }, t.font_scale)
+            head_cell(mut v, "h_state", sort_label("state", 3, s), state_w, false, t.muted, Msg.Sort { col: 3 }, t.font_scale)
+            head_cell(mut v, "h_cpu", sort_label("cpu%", 4, s), cpu_w, true, t.muted, Msg.Sort { col: 4 }, t.font_scale)
+            head_cell(mut v, "h_mem", sort_label("mem", 5, s), mem_w, true, t.muted, Msg.Sort { col: 5 }, t.font_scale)
+            head_cell(mut v, "h_thr", sort_label("thr", 6, s), thr_w, true, t.muted, Msg.Sort { col: 6 }, t.font_scale)
             head_cell_s(mut v, "h_cmd", sort_label("command", 7, s), ui.Sizing.Fill, false, t.muted, Msg.Sort { col: 7 }, t.font_scale)
         }
         let i = 0u64
@@ -1791,17 +1819,13 @@ fn procs_rows(s: State, display: Vec<heartbyte.collect.Proc>, effective_pid: i64
             let cpu_st = v.style(ui.Style { bg: Option.Some(cpu_bg), color: Option.Some(t.text), text_align: Option.Some(ui.TextAlign.Right), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0), tabular_digits: true }, radius: 3.0, pad: ui.Insets.xy(4.0, 1.0) })
             v.row("prow${i}", ui.Box { h: .Fixed(28.0), gap, style: row_st, align: ui.Align.Center }) { mut v =>
                 v.on_click(move Msg.SelectPid { pid: p.pid })
-                cell(mut v, "ppid", "${p.pid}", 60.0, true, t.muted, 12.0, t.font_scale)
+                cell(mut v, "ppid", "${p.pid}", pid_w, true, t.muted, 12.0, t.font_scale)
                 cell(mut v, "pname", "${indent}${heartbyte.model.truncate(p.name.clone(), if narrow { 20 } else { 22 })}", name_w, false, t.text, 12.0, t.font_scale)
-                if !narrow {
-                    cell(mut v, "puser", heartbyte.model.truncate(p.user.clone(), 9), 64.0, false, t.text, 12.0, t.font_scale)
-                    cell(mut v, "pstate", p.state.clone(), 28.0, false, t.text, 12.0, t.font_scale)
-                }
-                v.text_box("pcpu", heartbyte.model.pct_str(p.cpu_pct), ui.Sizing.Fixed(60.0), ui.Sizing.Fixed(20.0), cpu_st)
-                cell(mut v, "pmem", heartbyte.model.fmt_bytes(p.rss), 64.0, true, t.text, 12.0, t.font_scale)
-                if !narrow {
-                    cell(mut v, "pthr", "${p.threads}", 44.0, true, t.text, 12.0, t.font_scale)
-                }
+                cell(mut v, "puser", heartbyte.model.truncate(p.user.clone(), if narrow { 6 } else { 9 }), user_w, false, t.text, 12.0, t.font_scale)
+                cell(mut v, "pstate", p.state.clone(), state_w, false, t.text, 12.0, t.font_scale)
+                v.text_box("pcpu", heartbyte.model.pct_str(p.cpu_pct), ui.Sizing.Fixed(cpu_w), ui.Sizing.Fixed(20.0), cpu_st)
+                cell(mut v, "pmem", heartbyte.model.fmt_bytes(p.rss), mem_w, true, t.text, 12.0, t.font_scale)
+                cell(mut v, "pthr", "${p.threads}", thr_w, true, t.text, 12.0, t.font_scale)
                 cell_s(mut v, "pcmd", heartbyte.model.truncate(p.cmd.clone(), cmd_chars), ui.Sizing.Fill, false, t.muted, 12.0, t.font_scale)
             }
             i += 1
@@ -1881,14 +1905,40 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
     let vw = v.width()
     let narrow = vw < 1100.0
     let detail_w = if narrow { 0.0 } else { 280.0 }
-    let name_w = if narrow { 180.0 } else { 190.0 }
-    let fixed = 60.0 + name_w + 60.0 + 64.0 + if narrow { 0.0 } else { 64.0 + 28.0 + 44.0 }
-    let gaps = if narrow { 4.0 * 8.0 } else { 7.0 * 8.0 }
+    let pid_w = if narrow { 48.0 } else { 60.0 }
+    let name_w = if narrow { 132.0 } else { 190.0 }
+    let user_w = if narrow { 44.0 } else { 64.0 }
+    let state_w = if narrow { 34.0 } else { 40.0 }
+    let cpu_w = if narrow { 48.0 } else { 60.0 }
+    let mem_w = if narrow { 56.0 } else { 64.0 }
+    let thr_w = if narrow { 30.0 } else { 44.0 }
+    let fixed = pid_w + name_w + user_w + state_w + cpu_w + mem_w + thr_w
+    let gaps = 7.0 * 8.0
     let avail = vw - 24.0 - 32.0 - 16.0 - detail_w - (if narrow { 0.0 } else { 12.0 }) - fixed - gaps
     let cmd_px = if avail > 60.0 { avail } else { 60.0 }
     let cmd_chars = (cmd_px / 8.6).to_u64()
     let vh = v.height()
     let table_h = if vh > 560.0 { vh - 450.0 } else { 240.0 }
+    let cols: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 7]
+    let cpos = 0u64
+    let ci = 0u64
+    for _ in 0..cols.len() {
+        if cols[ci] == s.sort_col {
+            cpos = ci
+        }
+        ci += 1
+    }
+    let prev_col = if cpos == 0 { cols[0] } else { cols[cpos - 1] }
+    let next_col = if cpos + 1 >= cols.len() { cols[cols.len() - 1] } else { cols[cpos + 1] }
+    v.key(.Left, ui.Mods {}, Msg.Sort { col: prev_col })
+    v.key(.Right, ui.Mods {}, Msg.Sort { col: next_col })
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods {}, Msg.ToggleTree)
+    v.key(.Escape, ui.Mods {}, Msg.BlurFilter)
+    if effective_pid > 1 {
+        v.key(.F { n: 9 }, ui.Mods {}, Msg.AskSignal { pid: effective_pid, sig: 15 })
+        v.key(.F { n: 7 }, ui.Mods {}, Msg.NiceStep { pid: effective_pid, delta: 1 })
+        v.key(.F { n: 8 }, ui.Mods {}, Msg.NiceStep { pid: effective_pid, delta: -1 })
+    }
     if narrow {
         v.scroll("procs_scroll", ui.Box { h: .Fill }) { mut v =>
             v.col("procs_stack", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
@@ -1900,6 +1950,46 @@ fn processes(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
         v.row("procs_root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
             procs_table_panel(s, display, effective_pid, mut v, t, false, cmd_chars, table_h)
             procs_detail_panel(s, display, sel_ix_opt, mut v, t, false)
+        }
+    }
+}
+
+fn help_modal(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
+    if !s.help_open {
+        return
+    }
+    let backdrop_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.bg.with_alpha(0.65)) })
+    v.stack("help_overlay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("help_backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseHelp)
+        v.col("help_center", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+            v.key(.Escape, ui.Mods {}, Msg.CloseHelp)
+            let card_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.panel), border: Option.Some(t.line), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(20.0) })
+            v.col("help_card", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                let title_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 16.0) } })
+                let lbl_st = v.style(ui.Style { overlay: true, color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) } })
+                let val_st = v.style(ui.Style { overlay: true, color: Option.Some(t.text), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) } })
+                v.text("help_title", "Keyboard shortcuts", title_st)
+                let rows = [
+                    "1 / 2 / 3   switch view",
+                    "+ / -       refresh interval (0.5/1/2/3/4/5 s)",
+                    "p           pause / resume",
+                    "q           quit",
+                    "/           focus filter",
+                    "t           tree view",
+                    "↑ ↓         select",
+                    "← →         sort column",
+                    "F9          signal",
+                    "?           toggle this help"
+                ]
+                for r in rows {
+                    v.row("help_r_${r}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        txt(mut v, "help_lbl", r, t.text, 12.0, t.font_scale)
+                    }
+                }
+                let close_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: Option.Some(t.track), color: Option.Some(t.text), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0) } })
+                v.button_styled("help_close", "Close", close_st, Msg.CloseHelp)
+            }
         }
     }
 }
@@ -1980,8 +2070,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.Go { ix: 2 })
             v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.TogglePause)
             v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
-            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Faster)
-            v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Slower)
+            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { shift: true }, Msg.Slower)
+            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.Slower)
+            v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { shift: true }, Msg.Slower)
+            v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods {}, Msg.Slower)
+            v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.Faster)
+            v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { shift: true }, Msg.ToggleHelp)
+            v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods {}, Msg.ToggleHelp)
+            v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { shift: true }, Msg.ToggleHelp)
             header(s, mut v, t)
             theme_menu_popover(s, mut v, t)
             v.spacer("gap_top", ui.Sizing.Fill, ui.Sizing.Fixed(12.0))
@@ -1999,6 +2095,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         settings_modal(s, mut v, t)
         about_modal(s, mut v, t)
+        help_modal(s, mut v, t)
     }
 }
 
@@ -2011,16 +2108,14 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.paused = !s.paused
         }
         Msg.Faster => {
-            s.interval_ms = s.interval_ms - 250
-            if s.interval_ms < 250 {
-                s.interval_ms = 250
-            }
+            let ix = interval_ix_of(s.interval_ms)
+            let next = if ix == 0 { 0 } else { ix - 1 }
+            s.interval_ms = interval_at(next)
         }
         Msg.Slower => {
-            s.interval_ms = s.interval_ms + 250
-            if s.interval_ms > 10000 {
-                s.interval_ms = 10000
-            }
+            let ix = interval_ix_of(s.interval_ms)
+            let next = if ix >= 5 { 5 } else { ix + 1 }
+            s.interval_ms = interval_at(next)
         }
         Msg.Query { text } => s.query = text
         Msg.Scope { ix } => s.scope = ix
@@ -2062,6 +2157,16 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.settings_open = false
             }
         }
+        Msg.ToggleHelp => {
+            s.help_open = !s.help_open
+            if s.help_open {
+                s.theme_menu = false
+                s.more_menu = false
+                s.settings_open = false
+                s.about_open = false
+            }
+        }
+        Msg.CloseHelp => s.help_open = false
         Msg.ToggleMoreMenu => {
             s.more_menu = !s.more_menu
             if s.more_menu {
@@ -2173,7 +2278,55 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.HoverChart { ix } => s.hover_index = ix
         Msg.HoverGpuChart { ix } => s.gpu_hover_index = ix
         Msg.SelectPid { pid } => s.sel_pid = pid
+        Msg.ProcStep { dir } => {
+            let display = display_procs(s)
+            let n = display.len()
+            if n > 0 {
+                let cur: i64 = -1
+                let i = 0u64
+                for _ in 0..n {
+                    if display[i].pid == s.sel_pid {
+                        cur = i.to_i64()
+                    }
+                    i += 1
+                }
+                let next = if cur < 0 {
+                    0u64
+                } else {
+                    let ci = cur.to_u64()
+                    if dir < 0 {
+                        if ci == 0 { 0 } else { ci - 1 }
+                    } else {
+                        if ci + 1 >= n { n - 1 } else { ci + 1 }
+                    }
+                }
+                s.sel_pid = display[next].pid
+            }
+        }
+        Msg.FocusFilter { id } => cmds.focus(ui.Id { bits: id })
+        Msg.BlurFilter => cmds.focus(ui.Id.none())
+        Msg.NiceStep { pid, delta } => {}
         Msg.SelectApp { ix } => s.sel_app = ix
+        Msg.AppStep { dir } => {
+            let order = sorted_app_indices(s.snap.apps, s.app_sort_col, s.app_sort_desc)
+            let n = order.len()
+            if n > 0 {
+                let pos = 0u64
+                let i = 0u64
+                for _ in 0..n {
+                    if order[i] == s.sel_app {
+                        pos = i
+                    }
+                    i += 1
+                }
+                let next = if dir < 0 {
+                    if pos == 0 { 0 } else { pos - 1 }
+                } else {
+                    if pos + 1 >= n { n - 1 } else { pos + 1 }
+                }
+                s.sel_app = order[next]
+            }
+        }
         Msg.ShowAppInProcs { ix } => {
             if ix < s.snap.apps.len() {
                 let pid = s.snap.apps[ix].main_pid
@@ -2455,7 +2608,7 @@ fn fetch_latest_update() -> str needs { std.sys.Host } {
     }
 }
 
-fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, heartbyte.collect.ProcKill, std.mem.Arena, heartbyte.collect.FsStat } {
+fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, heartbyte.collect.ProcKill, heartbyte.collect.ProcNice, std.mem.Arena, heartbyte.collect.FsStat } {
     match move m {
         Msg.Tick => {
             collect_and_update(mut s)
@@ -2500,6 +2653,17 @@ fn app_update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys
                 }
             }
             on(mut s, Msg.ConfirmSignal, mut cmds)
+        }
+        Msg.NiceStep { pid, delta } => {
+            let expected = match heartbyte.collect.read_start_time(pid) {
+                Option.Some(st) => st,
+                Option.None => 0
+            }
+            match heartbyte.collect.guarded_nice(pid, delta, expected) {
+                Option.Some(err) => s.error_msg = err,
+                Option.None => s.error_msg = ""
+            }
+            on(mut s, Msg.NiceStep { pid, delta }, mut cmds)
         }
         other => on(mut s, move other, mut cmds)
     }
@@ -2552,7 +2716,8 @@ test "parse_latest_tag and check_update_status" {
     assert ps3.0 == 1000
     assert ps3.1 == 1
     assert interval_at(0) == 500
-    assert interval_at(3) == 5000
+    assert interval_at(3) == 3000
+    assert interval_at(5) == 5000
     assert interval_ix_of(700) == 1
     assert font_scale_of(0) == 1.0
     assert font_scale_of(1) == 1.18
@@ -2671,7 +2836,7 @@ test "on switches screen, theme, pause and signal confirm" {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { ui.WindowHost, std.sys.Host, heartbyte.collect.ProcKill, std.mem.Arena, heartbyte.collect.FsStat } {
+    provide { ui.WindowHost, std.sys.Host, heartbyte.collect.ProcKill, heartbyte.collect.ProcNice, std.mem.Arena, heartbyte.collect.FsStat } {
         let fb = heartbyte.theme.heartbyte_dark()
         let themes = heartbyte.theme.builtins()
         let (user_themes, theme_errors) = heartbyte.theme.load_user_dir(std.path.join(config_dir(), "themes"), fb)
