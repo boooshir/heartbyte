@@ -478,9 +478,9 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                 i += 1
             }
         }
-        v.spacer("hdr_sp", ui.Sizing.Fill, ui.Sizing.Hug)
         if s.screen == 0 {
             if compact {
+                v.spacer("hdr_sp", ui.Sizing.Fill, ui.Sizing.Hug)
                 txt(mut v, "hdr_info", "up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}   ${heartbyte.model.fmt1(s.interval_ms.to_f64() / 1000.0)} s", t.muted, 12.0, t.font_scale)
             } else {
                 let load = if s.snap.load.len() >= 3 {
@@ -489,9 +489,10 @@ fn header(s: State, mut v: ui.View<Msg>, t: heartbyte.theme.Theme) {
                     ""
                 }
                 let info = "${s.snap.host} · ${s.snap.kernel}   up ${heartbyte.model.fmt_clock(s.snap.uptime_s)}   load ${load}   ${heartbyte.model.fmt1(s.interval_ms.to_f64() / 1000.0)} s"
-                v.text_box("hdr_info", info, ui.Sizing.Fixed(520.0), ui.Sizing.Fixed(20.0), v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0), tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) }))
+                v.text_box("hdr_info", info, ui.Sizing.Fill, ui.Sizing.Fixed(20.0), v.style(ui.Style { color: Option.Some(t.muted), font: ui.Font { face: ui.FACE_USER, size_pt: fs(t, 12.0), tabular_digits: true }, text_align: Option.Some(ui.TextAlign.Right) }))
             }
         } else {
+            v.spacer("hdr_sp", ui.Sizing.Fill, ui.Sizing.Hug)
             let gpu_lbl = match s.snap.gpu.clone() {
                 Option.Some(g) => "gpu ${heartbyte.model.pct_int_str(g.pct)}",
                 Option.None => "gpu n/a"
