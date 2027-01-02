@@ -168,6 +168,8 @@ pub fn parse_stat(text: str) -> CpuSample {
 pub fn parse_meminfo(text: str) -> Mem {
     let total: u64 = 0
     let free: u64 = 0
+    let available: u64 = 0
+    let has_available: bool = false
     let buffers: u64 = 0
     let cached: u64 = 0
     let sreclaimable: u64 = 0
@@ -192,6 +194,9 @@ pub fn parse_meminfo(text: str) -> Mem {
             total = bytes
         } else if key == "MemFree" {
             free = bytes
+        } else if key == "MemAvailable" {
+            available = bytes
+            has_available = true
         } else if key == "Buffers" {
             buffers = bytes
         } else if key == "Cached" {
@@ -204,8 +209,16 @@ pub fn parse_meminfo(text: str) -> Mem {
             swap_free = bytes
         }
     }
-    let cache = buffers + cached + sreclaimable
-    let used = if total > free + cache { total - free - cache } else { 0 }
+    let cache = if has_available {
+        if available > free { available - free } else { 0 }
+    } else {
+        buffers + cached + sreclaimable
+    }
+    let used = if has_available {
+        if total > available { total - available } else { 0 }
+    } else {
+        if total > free + cache { total - free - cache } else { 0 }
+    }
     Mem { total, used, cache, free, swap_used: swap_total - swap_free, swap_total }
 }
 
