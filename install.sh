@@ -4,6 +4,7 @@
 set -eu
 
 APP="heartbyte"
+BIN_NAME="heartbyte-systemmonitor"
 DEFAULT_DIR="$HOME/.local/bin"
 INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_DIR}"
 SYSTEM=0
@@ -114,6 +115,7 @@ remove_path() {
 
 uninstall_all() {
     REMOVED=0
+    remove_path "$INSTALL_DIR/$BIN_NAME"
     remove_path "$INSTALL_DIR/$APP"
     remove_path "$LIB_DIR/libwgpu_native.so"
     remove_path "$ICON_DEST"
@@ -238,17 +240,21 @@ if [ -z "$BUNDLED_LIB" ]; then
 fi
 
 # Binary
-target="$INSTALL_DIR/$APP"
+target="$INSTALL_DIR/$BIN_NAME"
+link_target="$INSTALL_DIR/$APP"
 if [ "$SYSTEM" -eq 1 ]; then
     run_as_root mkdir -p "$INSTALL_DIR"
     run_as_root install -m 755 "$src" "$target"
+    run_as_root ln -sf "$BIN_NAME" "$link_target"
 elif mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
     install -m 755 "$src" "$target"
+    ln -sf "$BIN_NAME" "$link_target"
 else
     run_as_root mkdir -p "$INSTALL_DIR"
     run_as_root install -m 755 "$src" "$target"
+    run_as_root ln -sf "$BIN_NAME" "$link_target"
 fi
-echo "installed $target"
+echo "installed $target (symlinked $link_target)"
 
 # Bundled wgpu library for release archives ($ORIGIN/../lib/heartbyte).
 if [ -n "$BUNDLED_LIB" ]; then
@@ -268,13 +274,13 @@ fi
 # Desktop entry
 desktop_tmp="$(mktemp "${TMPDIR:-/tmp}/heartbyte-desktop.XXXXXX")"
 TMP_FILES="$TMP_FILES $desktop_tmp"
-cat > "$desktop_tmp" <<'EOF'
+cat > "$desktop_tmp" <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
 Name=Heartbyte
 Comment=Linux system monitor and manager
-Exec=heartbyte
+Exec=$target
 Icon=heartbyte
 Terminal=false
 Categories=System;Monitor;Utility;
